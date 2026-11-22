@@ -105,19 +105,14 @@ class Jobs:
             files.append(data.path / "reconstructions/manifest.json")
         else:
             files.append(data.path / "L23_all.csv")
-        model_dir = Path(launcher).parent if launcher else engine / "vendor/aberra2018"
-        mechanism_dir = model_dir / "mechanisms"
-        model_files = [*mechanism_dir.glob("*.mod"), *mechanism_dir.glob("*/libnrnmech.so")]
-        if launcher:
-            model_files.extend([Path(launcher), model_dir / "cell_no_field.py"])
-        else:
-            model_files.extend([model_dir / "SOURCE_MANIFEST.json",
-                                model_dir / "cells/L4_LBC_cACint209_1/biophysics.hoc"])
+        _, model_sources, model_libraries = self.registry.runtime_files(model["runtime"])
+        model_files = model_sources + model_libraries
         manifest = {"id": key, "created": datetime.now(timezone.utc).isoformat(),
                     "engine": str(engine), "experiment": experiment, "dataset_revision": data.revision,
                     "data": str(data.path), "dataset_kind": data.kind, "dataset_name": data.name,
                     "custom_launcher": launcher, "model_runtime": model["runtime"],
                     "model_name": model["name"], "model_revision": model["revision"],
+                    "model_overrides": model.get("overrides", {}),
                     "input_sha256": {str(path.relative_to(data.path)): hashlib.sha256(path.read_bytes()).hexdigest()
                                      for path in files},
                     "model_sha256": {str(path): hashlib.sha256(path.read_bytes()).hexdigest()

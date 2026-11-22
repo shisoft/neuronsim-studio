@@ -15,6 +15,11 @@ const state = {
   dataset: initialDataset,
   selected: { [initialDataset]: deepLink.get("cell") },
   replayId: deepLink.get("run"),
+  catalogEdit: deepLink.get("model"),
+  catalogRuntime: deepLink.get("runtime"),
+  catalogTab: ["models", "runtimes"].includes(deepLink.get("catalog"))
+    ? deepLink.get("catalog")
+    : "datasets",
   drafts: {},
   runList: [],
   view: "",
@@ -1435,14 +1440,140 @@ async function compare(token) {
   hookSelects();
   redraw();
 }
+function catalogTabs(category) {
+  return `<div class="catalog-tabs row" aria-label="Catalog sections">
+    ${[
+      ["datasets", "Datasets"],
+      ["models", "Models"],
+      ["runtimes", "Runtimes"],
+    ]
+      .map(([key, label]) =>
+        button(
+          label,
+          `data-catalog-tab="${key}" aria-pressed="${category === key}"`,
+          category === key ? "primary" : "",
+        ),
+      )
+      .join("")}
+  </div>`;
+}
+
+function connectCatalogTabs() {
+  page.querySelectorAll("[data-catalog-tab]").forEach((tab) => {
+    tab.onclick = () => {
+      state.catalogTab = tab.dataset.catalogTab;
+      state.catalogEdit = null;
+      state.catalogParent = null;
+      render();
+    };
+  });
+}
+
+function runtimeDetails(runtime) {
+  if (!runtime)
+    return '<p class="notice">The runtime is absent from this host’s configuration.</p>';
+  const source = runtime.sources.length
+    ? `<label class="runtime-source-label">Source file
+    <select id="runtime-source">${options(
+      runtime.sources.map((file) => [file, file]),
+      runtime.sources[0],
+    )}</select>
+    </label><pre id="runtime-code" class="log runtime-code" tabindex="0" aria-label="Model source code"></pre>`
+    : '<p class="notice">This runtime has no available source files.</p>';
+  return `<dl class="runtime-facts">
+    <dt>Entrypoint</dt><dd>${esc(runtime.entrypoint)}</dd>
+    <dt>Runtime folder</dt><dd class="mono">${esc(runtime.folder)}</dd>
+    <dt>Python</dt><dd class="mono">${esc(runtime.python)}</dd>
+    <dt>Mechanisms</dt><dd>${fmt(runtime.mechanism_count)} MOD files</dd>
+    <dt>Compiled library</dt><dd class="mono">${esc(runtime.libraries.join(", ") || "Unavailable")}</dd>
+  </dl>${source}`;
+}
+
+function connectRuntimeSource(runtime, token) {
+  const picker = $("#runtime-source");
+  if (!picker || !runtime) return;
+  const box = $("#runtime-code");
+  let sequence = 0;
+  async function loadSource() {
+    const request = ++sequence;
+    box.textContent = "Loading source…";
+    try {
+      const query = new URLSearchParams({ file: picker.value });
+      const result = await api(
+        `/api/catalog/runtimes/${encodeURIComponent(runtime.id)}/source?${query}`,
+      );
+      if (token === epoch && request === sequence)
+        box.textContent = result.source;
+    } catch (error) {
+      if (token === epoch && request === sequence)
+        box.textContent = error.message;
+    }
+  }
+  picker.onchange = loadSource;
+  loadSource();
+}
+
+function runtimeCatalog(inventory, token) {
+  const runtimes = inventory.runtimes;
+  const selected =
+    runtimes.find((runtime) => runtime.id === state.catalogRuntime) ||
+    runtimes[0];
+  const entries = runtimes
+    .map(
+      (runtime) => `<div class="catalog-item">
+    <div class="catalog-entry"><strong>${esc(runtime.name)}</strong><p>${esc(runtime.entrypoint)} · ${fmt(runtime.mechanism_count)} MOD files</p></div>
+    <span class="pill ${runtime.available ? "ok" : "warn"}">${runtime.available ? "Ready" : "Unavailable"}</span>
+    ${button("Inspect", `data-runtime="${esc(runtime.id)}" aria-pressed="${selected?.id === runtime.id}"`, "small")}</div>`,
+    )
+    .join("");
+  page.innerHTML =
+    header(
+      "Catalog",
+      "Inspect the model runtimes installed on the compute host",
+    ) +
+    catalogTabs("runtimes") +
+    `<div class="catalog-layout">${panel("Installed runtimes", entries || '<div class="empty">No runtimes configured.</div>')}
+      ${panel(selected ? esc(selected.name) : "Runtime", `<div class="panel-body">${runtimeDetails(selected)}</div>`)}</div>`;
+  connectCatalogTabs();
+  page.querySelectorAll("[data-runtime]").forEach((element) => {
+    element.onclick = () => {
+      state.catalogRuntime = element.dataset.runtime;
+      render();
+    };
+  });
+  connectRuntimeSource(selected, token);
+}
+
 async function catalog(token) {
   const inventory = await api("/api/catalog/manage");
   if (token !== epoch) return;
   const category = state.catalogTab || "datasets";
+  if (category === "runtimes") {
+    runtimeCatalog(inventory, token);
+    return;
+  }
   const isDataset = category === "datasets";
   const singular = isDataset ? "dataset" : "model";
   const entries = inventory[category];
   const editing = entries.find((entry) => entry.id === state.catalogEdit);
+  const parent = isDataset
+    ? null
+    : entries.find((entry) => entry.id === state.catalogParent);
+  const current = editing || parent;
+  const runtime =
+    current && !isDataset
+      ? inventory.runtimes.find((item) => item.id === current.runtime)
+      : null;
+  const parameterFields = isDataset
+    ? ""
+    : Object.entries(inventory.parameters)
+        .map(
+          ([key, param]) =>
+            `<label>${esc(param.name)}<input type="number" name="override-${key}" min="${param.min}" max="${param.max}"
+      step="any" value="${esc(current?.overrides?.[key])}" placeholder="Runtime default" ${editing ? "readonly" : ""}>
+      <span class="notice">${esc(param.description)}</span></label>`,
+        )
+        .join("");
   const types = [
     ["minnie", "Prepared Minnie column"],
     ["l23", "L2/3 layer archive"],
@@ -1452,8 +1583,10 @@ async function catalog(token) {
       ? types.find(([key]) => key === entry.kind)?.[1]
       : inventory.runtimes.find((runtime) => runtime.id === entry.runtime)
           ?.name || entry.runtime;
-  const runtimeOptions = inventory.runtimes.map(({ id, name }) => [id, name]);
-  const fields = `<label>Name<input name="name" required maxlength="100" value="${esc(editing?.name)}"></label>
+  const runtimeOptions = inventory.runtimes
+    .filter((runtime) => runtime.available)
+    .map(({ id, name }) => [id, name]);
+  const fields = `<label>Name<input name="name" required maxlength="100" value="${esc(current?.name)}"></label>
     ${
       editing
         ? `<label>Revision<input value="${esc(editing.revision)}" readonly></label>`
@@ -1464,10 +1597,13 @@ async function catalog(token) {
         ? `<label>${isDataset ? "Dataset format" : "Runtime"}<input value="${esc(labelFor(editing))}" readonly></label>`
         : isDataset
           ? `<label>Dataset format<select name="kind">${options(types, "minnie")}</select></label>`
-          : `<label>Installed runtime<select name="runtime" required>${options(runtimeOptions, runtimeOptions[0]?.[0])}</select></label>`
+          : parent
+            ? `<label>Runtime<input value="${esc(labelFor(parent))}" readonly><input type="hidden" name="runtime" value="${esc(parent.runtime)}"></label>`
+            : `<label>Installed runtime<select name="runtime" required>${options(runtimeOptions, runtimeOptions[0]?.[0])}</select></label>`
     }
     ${isDataset ? `<label class="wide">Folder on compute host<input ${editing ? "readonly" : 'name="path" required'} value="${esc(editing?.path)}" placeholder="/path/to/prepared/dataset"></label>` : ""}
-    <label class="wide">Notes<textarea name="notes" maxlength="2000" rows="3" placeholder="Source, preparation, or model assumptions">${esc(editing?.notes)}</textarea></label>`;
+    ${parameterFields}
+    <label class="wide">Notes<textarea name="notes" maxlength="2000" rows="3" placeholder="Source, preparation, or model assumptions">${esc(current?.notes)}</textarea></label>`;
   const rows = entries
     .map(
       (entry) => `<div class="catalog-item">
@@ -1476,37 +1612,43 @@ async function catalog(token) {
       ${entry.notes ? `<p>${esc(entry.notes)}</p>` : ""}
     </div>
     <span class="pill ${entry.archived || entry.available === false ? "warn" : "ok"}">${entry.archived ? "Archived" : entry.available === false ? "Runtime unavailable" : "Active"}</span>
-    <div class="row">${button("Edit", `data-catalog-edit="${entry.id}"`, "small")}
+    <div class="row">${button(isDataset ? "Edit" : "Inspect", `data-catalog-edit="${entry.id}"`, "small")}
       ${button(entry.archived ? "Restore" : "Archive", `data-catalog-archive="${entry.id}"`, "small")}</div></div>`,
     )
     .join("");
   page.innerHTML =
     header("Catalog", "Manage dataset revisions and model entries") +
-    `<div class="catalog-tabs row" aria-label="Catalog sections">
-      ${button("Datasets", `data-catalog-tab="datasets" aria-pressed="${isDataset}"`, isDataset ? "primary" : "")}
-      ${button("Models", `data-catalog-tab="models" aria-pressed="${!isDataset}"`, !isDataset ? "primary" : "")}
-    </div><div class="catalog-layout">
+    catalogTabs(category) +
+    `<div class="catalog-layout">
       ${panel(isDataset ? "Dataset revisions" : "Model entries", rows || '<div class="empty">Nothing registered yet.</div>')}
       ${panel(
-        editing ? "Edit " + singular : "Register " + singular,
+        editing
+          ? isDataset
+            ? "Edit dataset"
+            : "Inspect model"
+          : parent
+            ? "New model revision"
+            : "Register " + singular,
         `<form id="catalog-form" class="panel-body catalog-form">
+        ${parent ? `<p class="notice wide">Based on ${esc(parent.name)} · ${esc(parent.revision)}</p>` : ""}
         ${fields}
         ${
           !editing
             ? `<p class="notice wide">${
                 isDataset
                   ? "Register a prepared dataset folder on this host. Each revision keeps its own folder."
-                  : "Choose a model runtime installed on this host."
+                  : "Leave an electrical parameter blank to inherit its runtime setting."
               }</p>`
             : ""
         }
         ${!editing && isDataset && inventory.dataset_roots.length ? `<details class="wide"><summary>Configured dataset roots</summary><ul>${inventory.dataset_roots.map((root) => `<li class="mono">${esc(root)}</li>`).join("")}</ul></details>` : ""}
         <p class="error wide" id="catalog-error" hidden></p>
-        <div class="actions wide">${button(editing ? "Save changes" : "Register " + singular, 'type="submit" id="catalog-save"', "primary")}
-          ${editing ? button("Cancel editing", 'type="button" id="catalog-reset"') : ""}</div>
+        <div class="actions wide">${button(editing ? (isDataset ? "Save changes" : "Save metadata") : parent ? "Save new revision" : "Register " + singular, 'type="submit" id="catalog-save"', "primary")}
+          ${editing && !isDataset && runtime?.available ? button("Create revision", 'type="button" id="catalog-revision"') : ""}
+          ${editing || parent ? button("Cancel", 'type="button" id="catalog-reset"') : ""}</div>
       </form>`,
       )}
-    </div>`;
+    </div>${editing && !isDataset ? `<div class="catalog-runtime-detail">${panel("Runtime source", `<div class="panel-body">${runtimeDetails(runtime)}</div>`)}</div>` : ""}`;
 
   async function updated(message) {
     state.catalog = await api("/api/catalog");
@@ -1514,19 +1656,22 @@ async function catalog(token) {
     state.datasets = {};
     state.detail = null;
     state.catalogEdit = null;
+    state.catalogParent = null;
     toast(message);
     await render();
   }
 
-  page.querySelectorAll("[data-catalog-tab]").forEach((tab) => {
-    tab.onclick = () => {
-      state.catalogTab = tab.dataset.catalogTab;
+  connectCatalogTabs();
+  connectRuntimeSource(runtime, token);
+  if ($("#catalog-revision"))
+    $("#catalog-revision").onclick = () => {
+      state.catalogParent = editing.id;
       state.catalogEdit = null;
       render();
     };
-  });
   page.querySelectorAll("[data-catalog-edit]").forEach((entry) => {
     entry.onclick = () => {
+      state.catalogParent = null;
       state.catalogEdit = entry.dataset.catalogEdit;
       render();
     };
@@ -1554,6 +1699,7 @@ async function catalog(token) {
   if ($("#catalog-reset"))
     $("#catalog-reset").onclick = () => {
       state.catalogEdit = null;
+      state.catalogParent = null;
       render();
     };
   $("#catalog-form").onsubmit = async (event) => {
@@ -1564,6 +1710,17 @@ async function catalog(token) {
     errorNode.hidden = true;
     try {
       const fields = Object.fromEntries(new FormData(event.target));
+      if (!isDataset) {
+        const overrides = {};
+        for (const key of Object.keys(inventory.parameters)) {
+          const value = fields["override-" + key];
+          if (value !== undefined && value !== "")
+            overrides[key] = Number(value);
+          delete fields["override-" + key];
+        }
+        if (!editing) fields.overrides = overrides;
+        if (parent) fields.parent = parent.id;
+      }
       await api(
         `/api/catalog/${category}${editing ? "/" + editing.id : ""}`,
         fields,

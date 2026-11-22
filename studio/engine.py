@@ -6,8 +6,14 @@ import csv
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
+
+if __package__:
+    from .model_parameters import apply_overrides, validate_overrides
+else:
+    from model_parameters import apply_overrides, validate_overrides
 
 
 def subset_csv(source, target, include):
@@ -34,6 +40,7 @@ def run(manifest, output, threads):
                 raise RuntimeError(f"Experiment input changed after submission ({name})")
     preset = config.PARAMETERS
     custom = None
+    load_model = network.load_published_model
     if manifest.get("model_runtime", spec["model"]) != "published":
         custom_dir = Path(manifest["custom_launcher"]).parent
         sys.path.insert(0, str(custom_dir))
@@ -43,8 +50,24 @@ def run(manifest, output, threads):
         loader = importlib.util.spec_from_file_location("studio_custom_model", manifest["custom_launcher"])
         custom = importlib.util.module_from_spec(loader)
         loader.loader.exec_module(custom)
-        network.load_published_model = simulation.load_published_model = custom.load_custom_model
+        load_model = custom.load_custom_model
         simulation.PROFILE = Path(manifest["custom_launcher"]).with_name("cell_no_field.py")
+
+    overrides = validate_overrides(manifest.get("model_overrides", {}))
+    if overrides:
+        def load_with_overrides(h, neuron):
+            source_manifest, base_profile = load_model(h, neuron)
+
+            class Profile:
+                def biophys(self, cell):
+                    base_profile.biophys(cell)
+                    apply_overrides(h, cell, overrides)
+
+            return source_manifest, Profile()
+
+        network.load_published_model = simulation.load_published_model = load_with_overrides
+    elif custom:
+        network.load_published_model = simulation.load_published_model = load_model
 
     if manifest.get("dataset_kind", spec["dataset"]) == "l23":
         import run_l23
@@ -78,7 +101,7 @@ def run(manifest, output, threads):
         subset_csv(data / "nodes.csv", inputs / "nodes.csv", lambda r: r["root_id"] in roots)
         subset_csv(data / "edges.csv", inputs / "edges.csv",
                    lambda r: r["pre_pt_root_id"] in roots and r["post_pt_root_id"] in roots)
-        (inputs / "summary.json").symlink_to(data / "summary.json")
+        shutil.copyfile(data / "summary.json", inputs / "summary.json")
         stimulus = inputs / "stimulus.json"
         stimulus.write_text(json.dumps({"stimulus": {"cells": spec["stimulate"]}}))
         branch = inputs / "branch_roots.json"
@@ -96,6 +119,11 @@ def run(manifest, output, threads):
         simulation.run(args)
     if custom:
         custom.annotate(output)
+    summary_path = output / "long_protocol/summary.json"
+    summary = json.loads(summary_path.read_text())
+    summary["studio_model"] = {"name": manifest.get("model_name"), "revision": manifest.get("model_revision"),
+                               "runtime": manifest.get("model_runtime"), "overrides": overrides}
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
 
 
 if __name__ == "__main__":

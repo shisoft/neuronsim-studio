@@ -78,6 +78,8 @@ def make_handler(settings):
 
                 if url.path in ("/", "/app.js", "/style.css"):
                     return self.file(ROOT / "web" / (url.path[1:] or "index.html"))
+                if len(route) == 5 and route[:3] == ["api", "catalog", "runtimes"] and route[4] == "source":
+                    return self.send_json({"source": registry.runtime_source(route[3], query.get("file", ""))})
                 if route == ["api", "catalog", "manage"]:
                     return self.send_json(registry.listing())
                 if route == ["api", "catalog"]:

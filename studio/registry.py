@@ -6,6 +6,7 @@ from threading import RLock
 from uuid import uuid4
 
 from .catalog import Dataset, read_json, write
+from .model_parameters import PARAMETERS, validate_overrides
 
 
 DATA_KINDS = {
@@ -30,6 +31,7 @@ def text(value, label, maximum, *, required=True):
 class Registry:
     def __init__(self, settings):
         self.lock = RLock()
+        self.engine = Path(settings["engine"]).resolve()
         self.path = Path(settings["state"]) / "catalog.json"
         self.roots = [
             Path(root).resolve() for root in settings.get(
@@ -69,11 +71,46 @@ class Registry:
         return Dataset(entry["id"], entry["path"], kind=entry["kind"],
                        name=entry["name"], revision=entry["revision"])
 
+    def runtime_files(self, key):
+        runtime = self.runtimes[key]
+        launcher = Path(runtime["launcher"]) if runtime["launcher"] else None
+        root = launcher.parent if launcher else self.engine / "vendor/aberra2018"
+        mechanisms = root / "mechanisms"
+        text_files = ([launcher, root / "cell_no_field.py"] if launcher else [
+            root / "cells/L4_LBC_cACint209_1/biophysics.hoc", root / "SOURCE_MANIFEST.json",
+        ])
+        text_files.extend(sorted(mechanisms.glob("*.mod")))
+        libraries = sorted(mechanisms.glob("*/libnrnmech.so"))
+        return root, text_files, libraries
+
     def available(self, key):
-        runtime = self.runtimes.get(key)
-        return bool(runtime and (
-            key == "published" or (runtime["launcher"] and Path(runtime["launcher"]).is_file())
-        ))
+        if key not in self.runtimes:
+            return False
+        _, files, libraries = self.runtime_files(key)
+        return (self.engine / ".venv/bin/python").is_file() and bool(libraries) and all(
+            file.is_file() for file in files
+        )
+
+    def runtime_summary(self, key):
+        runtime = self.runtimes[key]
+        root, files, libraries = self.runtime_files(key)
+        return {
+            "id": key, "name": runtime["name"], "available": self.available(key),
+            "folder": str(root), "python": str(self.engine / ".venv/bin/python"),
+            "entrypoint": Path(runtime["launcher"]).name if runtime["launcher"] else "ModelDB HOC profile",
+            "mechanism_count": sum(file.suffix == ".mod" for file in files),
+            "libraries": [str(path.relative_to(root)) for path in libraries],
+            "sources": [str(file.relative_to(root)) for file in files if file.is_file()],
+        }
+
+    def runtime_source(self, key, name):
+        root, files, _ = self.runtime_files(key)
+        for path in files:
+            if str(path.relative_to(root)) == name and path.is_file() and path.stat().st_size <= 262144:
+                if not path.resolve().is_relative_to(root.resolve()):
+                    break
+                return path.read_text(errors="replace")
+        raise KeyError("Runtime source unavailable")
 
     def listing(self):
         with self.lock:
@@ -81,8 +118,8 @@ class Registry:
                 "datasets": list(self.entries["datasets"].values()),
                 "models": [{**entry, "available": self.available(entry["runtime"])}
                            for entry in self.entries["models"].values()],
-                "runtimes": [{"id": key, "name": runtime["name"]} for key, runtime in self.runtimes.items()
-                             if self.available(key)],
+                "runtimes": [self.runtime_summary(key) for key in self.runtimes],
+                "parameters": PARAMETERS,
                 "dataset_roots": [str(root) for root in self.roots],
             }
 
@@ -160,6 +197,15 @@ class Registry:
                     if not isinstance(runtime, str) or not self.available(runtime):
                         raise ValueError("Choose an installed model runtime")
                     existing["runtime"] = runtime
+                    existing["overrides"] = validate_overrides(body.get("overrides", {}))
+                    parent = body.get("parent")
+                    if parent is not None:
+                        if (not isinstance(parent, str) or parent not in self.entries["models"]
+                                or self.entries["models"][parent]["runtime"] != runtime):
+                            raise ValueError("Choose a parent model that uses the same runtime")
+                        existing["parent"] = parent
+            elif category == "models" and {"runtime", "revision", "overrides", "parent"} & body.keys():
+                raise ValueError("Save electrical changes as a new model revision")
             archived = body.get("archived", existing["archived"])
             if not isinstance(archived, bool):
                 raise ValueError("Archive status must be true or false")
