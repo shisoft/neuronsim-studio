@@ -34,7 +34,7 @@ def run(manifest, output, threads):
                 raise RuntimeError(f"Experiment input changed after submission ({name})")
     preset = config.PARAMETERS
     custom = None
-    if spec["model"] == "downloaded":
+    if manifest.get("model_runtime", spec["model"]) != "published":
         custom_dir = Path(manifest["custom_launcher"]).parent
         sys.path.insert(0, str(custom_dir))
         original = custom_dir / "original_mods"
@@ -46,7 +46,7 @@ def run(manifest, output, threads):
         network.load_published_model = simulation.load_published_model = custom.load_custom_model
         simulation.PROFILE = Path(manifest["custom_launcher"]).with_name("cell_no_field.py")
 
-    if spec["dataset"] == "l23":
+    if manifest.get("dataset_kind", spec["dataset"]) == "l23":
         import run_l23
 
         run_l23.ROOT = engine

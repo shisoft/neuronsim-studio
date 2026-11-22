@@ -5,6 +5,7 @@ from pathlib import Path
 import csv
 import json
 import os
+from uuid import uuid4
 
 import numpy as np
 
@@ -13,6 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def read_json(path):
     return json.loads(path.read_text())
+
+
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    temporary.write_text(json.dumps(value, indent=2))
+    temporary.replace(path)
 
 
 def rows(path):
@@ -43,11 +51,12 @@ def load_settings():
 
 
 class Dataset:
-    def __init__(self, key, path):
+    def __init__(self, key, path, *, kind=None, name=None, revision=None):
         self.key, self.path = key, Path(path)
-        self.minnie = key == "minnie"
-        self.name = "Minnie cortical column" if self.minnie else "Layer 2/3 archive"
-        self.revision = "Wiring v943 · skeletons v661" if self.minnie else "October 2026 archive"
+        self.kind = kind or key
+        self.minnie = self.kind == "minnie"
+        self.name = name or ("Minnie cortical column" if self.minnie else "Layer 2/3 archive")
+        self.revision = revision or ("Wiring v943 · skeletons v661" if self.minnie else "October 2026 archive")
         self.swc = self.path / ("reconstructions/swc" if self.minnie else "SWC_L23")
 
     @cached_property
@@ -82,7 +91,7 @@ class Dataset:
         incoming, outgoing = self.connectivity
         items = [{**cell, "incoming": incoming[cell["id"]].total(), "outgoing": outgoing[cell["id"]].total()}
                  for cell in self.cells.values()]
-        return {"id": self.key, "name": self.name, "revision": self.revision, "cells": items}
+        return {"id": self.key, "name": self.name, "revision": self.revision, "kind": self.kind, "cells": items}
 
     def inspect(self, root):
         cell = self.cells[root]

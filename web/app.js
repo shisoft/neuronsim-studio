@@ -132,6 +132,22 @@ const runsFor = () => [
           : "Reference · Downloaded mechanisms",
     })),
 ];
+const usableModels = () =>
+  state.catalog.models.filter((model) => model.available && !model.archived);
+const modelLabel = (id) =>
+  state.catalog.models.find((model) => model.id === id)?.name || id;
+const archivedDataset = () =>
+  state.catalog.datasets.find((dataset) => dataset.id === state.dataset)
+    ?.archived;
+function fillDatasetPicker() {
+  $("#dataset").innerHTML = options(
+    state.catalog.datasets.map((d) => [
+      d.id,
+      d.name + (d.archived ? " (archived)" : ""),
+    ]),
+    state.dataset,
+  );
+}
 const nameFor = (id) => runsFor().find((r) => r.id === id)?.title || id;
 
 async function loadDataset() {
@@ -154,24 +170,21 @@ async function choose(root) {
   await render();
 }
 function defaultDraft() {
-  const minnie = state.dataset === "minnie";
-  const roots = (
-    minnie
-      ? familiar
-      : [
-          selected(),
-          ...data()
-            .cells.filter((c) => c.eligible)
-            .map((c) => c.id),
-        ]
-  )
+  const minnie = data().kind === "minnie";
+  const roots = [
+    selected(),
+    ...(minnie ? familiar : []),
+    ...data()
+      .cells.filter((c) => c.eligible)
+      .map((c) => c.id),
+  ]
     .filter(
       (root, i, arr) => data().index[root]?.eligible && arr.indexOf(root) === i,
     )
     .slice(0, 3);
   return {
     dataset: state.dataset,
-    model: "published",
+    model: usableModels()[0]?.id || "",
     simulate: roots,
     stimulate: [roots[0]],
     branches: minnie ? [roots[0]] : [],
@@ -594,8 +607,25 @@ function numberField(name, label, value, min, max, step) {
   return `<label>${label}<input id="f-${name}" type="number" required value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
 }
 async function experiment(token) {
+  const inventory = usableModels();
+  if (archivedDataset() || !inventory.length) {
+    page.innerHTML =
+      header("Experiment", data().name) +
+      panel(
+        "Catalog availability",
+        `<div class="panel-body"><p class="notice">${
+          archivedDataset()
+            ? "Restore this dataset revision before starting an experiment."
+            : "Register or restore a model to start an experiment."
+        }</p>
+        <a class="btn" href="#catalog">Open Catalog</a></div>`,
+      );
+    return;
+  }
   const spec = draft(),
-    l23 = state.dataset === "l23";
+    l23 = data().kind === "l23";
+  if (!inventory.some((model) => model.id === spec.model))
+    spec.model = inventory[0].id;
   page.innerHTML =
     header(
       "Experiment",
@@ -607,7 +637,7 @@ async function experiment(token) {
       "Model and protocol",
       `<div class="panel-body field-grid">
       <label>Channel model<select id="f-model">${options(
-        state.catalog.models.map((m) => [m.id, m.name]),
+        inventory.map((m) => [m.id, m.name]),
         spec.model,
       )}</select></label>
       <label>Compute threads<input id="f-threads" type="number" required value="${spec.threads}" min="1" max="${state.catalog.max_threads}" step="1"></label>
@@ -624,7 +654,7 @@ async function experiment(token) {
       <input id="pick-cell" type="search" placeholder="Find a root ID" aria-label="Find a cell">
       ${button("All usable cells", 'type="button" id="all-cells"', "small")}
       ${button("Reset selection", 'type="button" id="reset-cells"', "small")}
-      ${button("Load 1 s reference", 'type="button" id="load-recipe"', "small")}</div>
+      ${state.catalog.references.some((r) => r.dataset === state.dataset && r.model === "published") ? button("Load reference", 'type="button" id="load-recipe"', "small") : ""}</div>
       <p class="notice">Soma voltage and spikes are recorded for all simulated cells.${l23 ? " L2/3 supports one stimulus target." : " Choose up to eight cells for detailed branch voltage."}</p>
       <div id="selections" class="selection"></div></div>`,
     )}
@@ -745,23 +775,32 @@ async function experiment(token) {
     state.drafts[state.dataset] = defaultDraft();
     render();
   };
-  $("#load-recipe").onclick = handle(async () => {
-    const reference = state.catalog.references.find(
-      (r) => r.dataset === state.dataset && r.model === "published",
-    );
-    if (!reference)
-      throw Error("The reference recordings are unavailable on this host.");
-    const info = await api(resultUrl(reference.id, "overview"));
-    if (token !== epoch) return;
-    spec.simulate = info.ids;
-    spec.stimulate = info.stimulus.cells || [info.stimulus.cell_id];
-    spec.branches = info.branches;
-    spec.duration = 1000;
-    spec.amplitude = info.stimulus.amplitude_na;
-    spec.onset = info.stimulus.onset_ms ?? 0;
-    spec.pulse = info.stimulus.duration_ms;
-    render();
-  });
+  if ($("#load-recipe"))
+    $("#load-recipe").onclick = handle(async () => {
+      const reference = state.catalog.references.find(
+        (r) => r.dataset === state.dataset && r.model === "published",
+      );
+      if (!reference)
+        throw Error("The reference recordings are unavailable on this host.");
+      if (!inventory.some((model) => model.id === reference.model))
+        throw Error("Restore the reference model in Catalog first.");
+      const [info, summary] = await Promise.all([
+        api(resultUrl(reference.id, "overview")),
+        api(resultUrl(reference.id, "summary.json")),
+      ]);
+      if (token !== epoch) return;
+      spec.model = reference.model;
+      spec.weight =
+        summary.conductance_us ?? summary.synapse_parameters?.weight_us ?? 0.01;
+      spec.simulate = info.ids;
+      spec.stimulate = info.stimulus.cells || [info.stimulus.cell_id];
+      spec.branches = info.branches;
+      spec.duration = info.duration;
+      spec.amplitude = info.stimulus.amplitude_na;
+      spec.onset = info.stimulus.onset_ms ?? 0;
+      spec.pulse = info.stimulus.duration_ms;
+      render();
+    });
   $("#experiment").onsubmit = handle(async (e) => {
     e.preventDefault();
     $("#launch").disabled = true;
@@ -811,7 +850,7 @@ async function runs(token) {
         .map(
           (
             r,
-          ) => `<div class="job"><div><strong>${r.experiment.model === "published" ? "ModelDB 241165" : "Downloaded mechanisms"}</strong>
+          ) => `<div class="job"><div><strong>${esc(r.model_name || modelLabel(r.experiment.model))}</strong>
        <small>${r.id.slice(0, 8)} · ${r.experiment.simulate.length} cells · ${r.experiment.duration} ms${r.job_id ? ` · Slurm #${esc(r.job_id)}` : ""}</small></div>
        ${statePill(r)}<div class="actions">${button("Logs", `data-logs="${r.id}"`, "small")}${button("Duplicate", `data-duplicate="${r.id}"`, "small")}
        ${r.state === "COMPLETED" ? button("Replay", `data-replay="${r.id}"`, "small") : activeStates.has(r.state) ? button("Cancel", `data-cancel="${r.id}"`, "small danger") : ""}</div></div>`,
@@ -1311,6 +1350,149 @@ async function compare(token) {
   hookSelects();
   redraw();
 }
+async function catalog(token) {
+  const inventory = await api("/api/catalog/manage");
+  if (token !== epoch) return;
+  const category = state.catalogTab || "datasets";
+  const isDataset = category === "datasets";
+  const singular = isDataset ? "dataset" : "model";
+  const entries = inventory[category];
+  const editing = entries.find((entry) => entry.id === state.catalogEdit);
+  const types = [
+    ["minnie", "Prepared Minnie column"],
+    ["l23", "L2/3 layer archive"],
+  ];
+  const labelFor = (entry) =>
+    isDataset
+      ? types.find(([key]) => key === entry.kind)?.[1]
+      : inventory.runtimes.find((runtime) => runtime.id === entry.runtime)
+          ?.name || entry.runtime;
+  const runtimeOptions = inventory.runtimes.map(({ id, name }) => [id, name]);
+  const fields = `<label>Name<input name="name" required maxlength="100" value="${esc(editing?.name)}"></label>
+    ${
+      editing
+        ? `<label>Revision<input value="${esc(editing.revision)}" readonly></label>`
+        : '<label>Revision<input name="revision" required maxlength="100" placeholder="e.g. v1"></label>'
+    }
+    ${
+      editing
+        ? `<label>${isDataset ? "Dataset format" : "Runtime"}<input value="${esc(labelFor(editing))}" readonly></label>`
+        : isDataset
+          ? `<label>Dataset format<select name="kind">${options(types, "minnie")}</select></label>`
+          : `<label>Installed runtime<select name="runtime" required>${options(runtimeOptions, runtimeOptions[0]?.[0])}</select></label>`
+    }
+    ${isDataset ? `<label class="wide">Folder on compute host<input ${editing ? "readonly" : 'name="path" required'} value="${esc(editing?.path)}" placeholder="/path/to/prepared/dataset"></label>` : ""}
+    <label class="wide">Notes<textarea name="notes" maxlength="2000" rows="3" placeholder="Source, preparation, or model assumptions">${esc(editing?.notes)}</textarea></label>`;
+  const rows = entries
+    .map(
+      (entry) => `<div class="catalog-item">
+    <div class="catalog-entry"><strong>${esc(entry.name)}</strong>
+      <p>${esc(entry.revision)} · ${esc(labelFor(entry))}</p>
+      ${entry.notes ? `<p>${esc(entry.notes)}</p>` : ""}
+    </div>
+    <span class="pill ${entry.archived || entry.available === false ? "warn" : "ok"}">${entry.archived ? "Archived" : entry.available === false ? "Runtime unavailable" : "Active"}</span>
+    <div class="row">${button("Edit", `data-catalog-edit="${entry.id}"`, "small")}
+      ${button(entry.archived ? "Restore" : "Archive", `data-catalog-archive="${entry.id}"`, "small")}</div></div>`,
+    )
+    .join("");
+  page.innerHTML =
+    header("Catalog", "Manage dataset revisions and model entries") +
+    `<div class="catalog-tabs row" aria-label="Catalog sections">
+      ${button("Datasets", `data-catalog-tab="datasets" aria-pressed="${isDataset}"`, isDataset ? "primary" : "")}
+      ${button("Models", `data-catalog-tab="models" aria-pressed="${!isDataset}"`, !isDataset ? "primary" : "")}
+    </div><div class="catalog-layout">
+      ${panel(isDataset ? "Dataset revisions" : "Model entries", rows || '<div class="empty">Nothing registered yet.</div>')}
+      ${panel(
+        editing ? "Edit " + singular : "Register " + singular,
+        `<form id="catalog-form" class="panel-body catalog-form">
+        ${fields}
+        ${
+          !editing
+            ? `<p class="notice wide">${
+                isDataset
+                  ? "Register a prepared dataset folder on this host. Each revision keeps its own folder."
+                  : "Choose a model runtime installed on this host."
+              }</p>`
+            : ""
+        }
+        ${!editing && isDataset && inventory.dataset_roots.length ? `<details class="wide"><summary>Configured dataset roots</summary><ul>${inventory.dataset_roots.map((root) => `<li class="mono">${esc(root)}</li>`).join("")}</ul></details>` : ""}
+        <p class="error wide" id="catalog-error" hidden></p>
+        <div class="actions wide">${button(editing ? "Save changes" : "Register " + singular, 'type="submit" id="catalog-save"', "primary")}
+          ${editing ? button("Cancel editing", 'type="button" id="catalog-reset"') : ""}</div>
+      </form>`,
+      )}
+    </div>`;
+
+  async function updated(message) {
+    state.catalog = await api("/api/catalog");
+    fillDatasetPicker();
+    state.datasets = {};
+    state.detail = null;
+    state.catalogEdit = null;
+    toast(message);
+    await render();
+  }
+
+  page.querySelectorAll("[data-catalog-tab]").forEach((tab) => {
+    tab.onclick = () => {
+      state.catalogTab = tab.dataset.catalogTab;
+      state.catalogEdit = null;
+      render();
+    };
+  });
+  page.querySelectorAll("[data-catalog-edit]").forEach((entry) => {
+    entry.onclick = () => {
+      state.catalogEdit = entry.dataset.catalogEdit;
+      render();
+    };
+  });
+  page.querySelectorAll("[data-catalog-archive]").forEach((entry) => {
+    entry.onclick = handle(async () => {
+      const target = entries.find(
+        (item) => item.id === entry.dataset.catalogArchive,
+      );
+      entry.disabled = true;
+      try {
+        await api(`/api/catalog/${category}/${target.id}`, {
+          archived: !target.archived,
+        });
+        await updated(
+          target.archived
+            ? "Restored to the catalog."
+            : "Archived. Saved runs remain available.",
+        );
+      } finally {
+        entry.disabled = false;
+      }
+    });
+  });
+  if ($("#catalog-reset"))
+    $("#catalog-reset").onclick = () => {
+      state.catalogEdit = null;
+      render();
+    };
+  $("#catalog-form").onsubmit = async (event) => {
+    event.preventDefault();
+    const save = $("#catalog-save"),
+      errorNode = $("#catalog-error");
+    save.disabled = true;
+    errorNode.hidden = true;
+    try {
+      const fields = Object.fromEntries(new FormData(event.target));
+      await api(
+        `/api/catalog/${category}${editing ? "/" + editing.id : ""}`,
+        fields,
+      );
+      await updated(
+        editing ? "Catalog entry updated." : "Registered in the catalog.",
+      );
+    } catch (error) {
+      errorNode.textContent = error.message;
+      errorNode.hidden = false;
+      save.disabled = false;
+    }
+  };
+}
 async function render() {
   const token = ++epoch;
   stopReplay();
@@ -1318,11 +1500,11 @@ async function render() {
   if (viewCanvas?.isConnected)
     viewCanvas.dispatchEvent(new Event("studio-dispose"));
   try {
-    await loadDataset();
-    if (token !== epoch) return;
-    const views = { explore, experiment, runs, replay, compare };
+    const views = { catalog, explore, experiment, runs, replay, compare };
     const part = location.hash.slice(1);
     const current = Object.hasOwn(views, part) ? part : "explore";
+    if (current !== "catalog") await loadDataset();
+    if (token !== epoch) return;
     state.view = current;
     if (current === "explore") {
       state.frame = null;
@@ -1351,10 +1533,7 @@ async function render() {
     state.catalog = await api("/api/catalog");
     if (!state.catalog.datasets.some((d) => d.id === state.dataset))
       state.dataset = state.catalog.datasets[0].id;
-    $("#dataset").innerHTML = options(
-      state.catalog.datasets.map((d) => [d.id, d.name]),
-      state.dataset,
-    );
+    fillDatasetPicker();
     $("#service-name").textContent =
       state.catalog.scheduler === "slurm" ? "Genoa compute" : "Local compute";
     $("#service-detail").textContent =

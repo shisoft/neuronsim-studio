@@ -16,5 +16,9 @@
   "memory": "16G",
   "time": "00:30:00",
   "max_threads": 32,
-  "state": "/absolute/path/to/private/studio-runs"
+  "state": "/absolute/path/to/private/studio-runs",
+  "dataset_roots": [
+    "/absolute/path/to/prepared-dataset-intake"
+  ],
+  "model_runtimes": {}
 }

@@ -13,14 +13,7 @@ import subprocess
 import sys
 import uuid
 
-from .catalog import ROOT, read_json
-
-
-def write(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(json.dumps(value, indent=2))
-    tmp.replace(path)
+from .catalog import ROOT, read_json, write
 
 
 def bounded(value, low, high, name):
@@ -32,8 +25,8 @@ def bounded(value, low, high, name):
 
 
 class Jobs:
-    def __init__(self, settings, datasets):
-        self.settings, self.datasets = settings, datasets
+    def __init__(self, settings, registry):
+        self.settings, self.registry, self.datasets = settings, registry, registry.datasets
         self.root = Path(settings["state"]).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.scheduler = settings.get("scheduler", "local")
@@ -55,6 +48,8 @@ class Jobs:
         if not isinstance(key, str) or key not in self.datasets:
             raise ValueError("Choose a dataset")
         data = self.datasets[key]
+        if self.registry.entries["datasets"][key]["archived"]:
+            raise ValueError("Restore the dataset revision before starting a new experiment")
         groups = {}
         for name in ("simulate", "stimulate", "branches"):
             ids = spec.get(name, [])
@@ -68,21 +63,18 @@ class Jobs:
             raise ValueError("Select at least one usable simulation cell")
         if not groups["stimulate"] or not set(groups["stimulate"] + groups["branches"]).issubset(roots):
             raise ValueError("Stimulus targets and recording sites must belong to the simulated network")
-        if len(groups["branches"]) > 8 or (key == "l23" and (len(groups["stimulate"]) != 1 or groups["branches"])):
+        if len(groups["branches"]) > 8 or (not data.minnie and (len(groups["stimulate"]) != 1 or groups["branches"])):
             raise ValueError("L2/3 supports one stimulus target and soma recording. Minnie supports up to eight branch probes.")
         model = spec.get("model")
-        if model not in ("published", "downloaded"):
-            raise ValueError("Choose a model")
-        if model == "downloaded" and not Path(self.settings.get("custom_launcher") or "/nonexistent").is_file():
-            raise ValueError("The downloaded mechanism profile is unavailable on this host")
+        self.registry.model(model)
         duration = bounded(spec.get("duration"), 1, 1000, "Duration")
         if abs(round(duration * 10) - duration * 10) > 1e-9:
             raise ValueError("Duration must align with the 0.1 ms recording grid")
         threads = bounded(spec.get("threads", 4), 1, self.settings.get("max_threads", 16), "Threads")
         if int(threads) != threads:
             raise ValueError("Threads must be a whole number")
-        onset = bounded(spec.get("onset", 0), 0, duration, "Stimulus onset") if key == "minnie" else 0
-        pulse = bounded(spec.get("pulse", 1), 0.025, duration, "Pulse duration") if key == "minnie" else 1
+        onset = bounded(spec.get("onset", 0), 0, duration, "Stimulus onset") if data.minnie else 0
+        pulse = bounded(spec.get("pulse", 1), 0.025, duration, "Pulse duration") if data.minnie else 1
         if onset + pulse > duration + 1e-9:
             raise ValueError("The stimulus pulse extends past the simulation")
         return {"dataset": key, "model": model, **groups, "duration": duration,
@@ -105,20 +97,27 @@ class Jobs:
         base = self.root / key
         data = self.datasets[experiment["dataset"]]
         engine = Path(self.settings["engine"]).resolve()
-        files = ([data.path / "column/nodes.csv", data.path / "column/edges.csv",
-                  data.path / "reconstructions/manifest.json"] if data.minnie else
-                 [data.path / "L23_all.csv", *(data.swc / f"{rid}.swc" for rid in experiment["simulate"])])
-        model_dir = (Path(self.settings["custom_launcher"]).parent if experiment["model"] == "downloaded"
-                     else engine / "vendor/aberra2018")
-        model_files = list((model_dir / "mechanisms").glob("*.mod"))
-        if experiment["model"] == "downloaded":
-            model_files.extend([Path(self.settings["custom_launcher"]), model_dir / "cell_no_field.py"])
+        model, runtime = self.registry.model(experiment["model"])
+        launcher = runtime["launcher"]
+        files = [data.swc / f"{rid}.swc" for rid in experiment["simulate"]]
+        if data.minnie:
+            files += [data.path / "column" / name for name in ("nodes.csv", "edges.csv", "summary.json")]
+            files.append(data.path / "reconstructions/manifest.json")
+        else:
+            files.append(data.path / "L23_all.csv")
+        model_dir = Path(launcher).parent if launcher else engine / "vendor/aberra2018"
+        mechanism_dir = model_dir / "mechanisms"
+        model_files = [*mechanism_dir.glob("*.mod"), *mechanism_dir.glob("*/libnrnmech.so")]
+        if launcher:
+            model_files.extend([Path(launcher), model_dir / "cell_no_field.py"])
         else:
             model_files.extend([model_dir / "SOURCE_MANIFEST.json",
                                 model_dir / "cells/L4_LBC_cACint209_1/biophysics.hoc"])
         manifest = {"id": key, "created": datetime.now(timezone.utc).isoformat(),
                     "engine": str(engine), "experiment": experiment, "dataset_revision": data.revision,
-                    "data": str(data.path), "custom_launcher": self.settings.get("custom_launcher"),
+                    "data": str(data.path), "dataset_kind": data.kind, "dataset_name": data.name,
+                    "custom_launcher": launcher, "model_runtime": model["runtime"],
+                    "model_name": model["name"], "model_revision": model["revision"],
                     "input_sha256": {str(path.relative_to(data.path)): hashlib.sha256(path.read_bytes()).hexdigest()
                                      for path in files},
                     "model_sha256": {str(path): hashlib.sha256(path.read_bytes()).hexdigest()

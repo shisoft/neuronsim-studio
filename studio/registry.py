@@ -1,0 +1,181 @@
+"""Persistent dataset and model catalog for a trusted Studio host."""
+import csv
+from pathlib import Path
+import re
+from threading import RLock
+from uuid import uuid4
+
+from .catalog import Dataset, read_json, write
+
+
+DATA_KINDS = {
+    "minnie": ("Minnie cortical column", "Wiring v943 · skeletons v661"),
+    "l23": ("Layer 2/3 archive", "October 2026 archive"),
+}
+MODEL_NAMES = {
+    "published": "ModelDB 241165 · cACint209",
+    "downloaded": "Downloaded regional mechanisms",
+}
+
+
+def text(value, label, maximum, *, required=True):
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be text")
+    value = value.strip()
+    if len(value) > maximum or (required and not value):
+        raise ValueError(f"{label} must contain {'1' if required else '0'}–{maximum} characters")
+    return value
+
+
+class Registry:
+    def __init__(self, settings):
+        self.lock = RLock()
+        self.path = Path(settings["state"]) / "catalog.json"
+        self.roots = [
+            Path(root).resolve() for root in settings.get(
+                "dataset_roots", [str(Path(path).resolve().parent) for path in settings["data"].values()]
+            )
+        ]
+        self.runtimes = {"published": {"name": MODEL_NAMES["published"], "launcher": None}}
+        if settings.get("custom_launcher"):
+            self.runtimes["downloaded"] = {
+                "name": MODEL_NAMES["downloaded"], "launcher": settings["custom_launcher"],
+            }
+        self.runtimes.update({
+            key: runtime for key, runtime in settings.get("model_runtimes", {}).items()
+            if key not in MODEL_NAMES and runtime.get("launcher")
+        })
+        disk = read_json(self.path) if self.path.is_file() else {}
+        self.entries = {
+            "datasets": {
+                key: {"id": key, "kind": key, "path": str(Path(path).resolve()),
+                      "name": DATA_KINDS[key][0], "revision": DATA_KINDS[key][1],
+                      "notes": "", "archived": False}
+                for key, path in settings["data"].items()
+            },
+            "models": {
+                key: {"id": key, "runtime": key, "name": runtime["name"],
+                      "revision": "241165" if key == "published" else "Host installation",
+                      "notes": "", "archived": False}
+                for key, runtime in self.runtimes.items() if key in MODEL_NAMES
+            },
+        }
+        for category, entries in self.entries.items():
+            entries.update(disk.get(category, {}))
+        self.datasets = {key: self.make_dataset(entry) for key, entry in self.entries["datasets"].items()}
+
+    @staticmethod
+    def make_dataset(entry):
+        return Dataset(entry["id"], entry["path"], kind=entry["kind"],
+                       name=entry["name"], revision=entry["revision"])
+
+    def available(self, key):
+        runtime = self.runtimes.get(key)
+        return bool(runtime and (
+            key == "published" or (runtime["launcher"] and Path(runtime["launcher"]).is_file())
+        ))
+
+    def listing(self):
+        with self.lock:
+            return {
+                "datasets": list(self.entries["datasets"].values()),
+                "models": [{**entry, "available": self.available(entry["runtime"])}
+                           for entry in self.entries["models"].values()],
+                "runtimes": [{"id": key, "name": runtime["name"]} for key, runtime in self.runtimes.items()
+                             if self.available(key)],
+                "dataset_roots": [str(root) for root in self.roots],
+            }
+
+    def model(self, key):
+        if not isinstance(key, str) or key not in self.entries["models"]:
+            raise ValueError("Choose a model from the catalog")
+        entry = self.entries["models"][key]
+        if entry["archived"] or not self.available(entry["runtime"]):
+            raise ValueError("Choose an active model with an installed runtime")
+        return entry, self.runtimes[entry["runtime"]]
+
+    def source(self, value, kind):
+        if kind not in DATA_KINDS:
+            raise ValueError("Choose a supported dataset format")
+        local = Path(text(value, "Dataset folder", 4096)).expanduser()
+        if not local.is_absolute():
+            raise ValueError("Enter an absolute folder path on the compute host")
+        root = local.resolve()
+        if not root.is_dir() or not any(root.is_relative_to(allowed) for allowed in self.roots):
+            raise ValueError("The folder must exist inside a configured dataset root")
+        paths = {
+            "minnie": ("column/nodes.csv", "column/edges.csv", "column/summary.json", "reconstructions/manifest.json"),
+            "l23": ("L23_all.csv",),
+        }[kind]
+        for name in paths:
+            file = root / name
+            if not file.is_file() or not file.resolve().is_relative_to(root):
+                raise ValueError(f"Dataset folder needs a local {name}")
+        dataset = Dataset("validation", root, kind=kind)
+        files = list(dataset.swc.glob("*.swc"))
+        if not files or any(not file.resolve().is_relative_to(root) for file in files):
+            raise ValueError("Dataset folder needs SWC files within its own skeleton directory")
+        if kind == "l23":
+            with (root / "L23_all.csv").open(newline="") as stream:
+                fields = set(csv.DictReader(stream).fieldnames or ())
+            required = {"pre_pt_root_id", "post_pt_root_id"} | {
+                f"{side}_pt_position_{axis}" for side in ("pre", "post") for axis in "xyz"
+            }
+            if not required.issubset(fields):
+                raise ValueError("L2/3 contacts require neuron IDs and both endpoint coordinates")
+        try:
+            cells = dataset.cells
+            if not cells or any(not re.fullmatch(r"[0-9]{1,20}", key) for key in cells):
+                raise ValueError("Expected numeric neuron root IDs")
+            if not any(cell["eligible"] for cell in cells.values()):
+                raise ValueError("Dataset has no usable geometry")
+            if kind == "minnie":
+                records = {row["root_id"]: row for row in read_json(root / paths[-1])["records"]}
+                if set(cells) - records.keys() or any(not (dataset.swc / f"{key}.swc").is_file() for key in cells):
+                    raise ValueError("Each Minnie node needs a reconstruction manifest entry and SWC file")
+            dataset.connectivity
+        except (KeyError, IndexError, OSError, TypeError, ValueError) as error:
+            raise ValueError(f"Cannot read the prepared dataset ({error})") from error
+        return str(root.resolve())
+
+    def change(self, category, key, body):
+        if not isinstance(body, dict) or category not in self.entries:
+            raise ValueError("Expected a catalog object")
+        # Validate the imported data outside the registry lock.
+        source = self.source(body.get("path"), body.get("kind")) if key is None and category == "datasets" else None
+        with self.lock:
+            existing = self.entries[category].get(key) if key is not None else None
+            if key is not None and existing is None:
+                raise KeyError("Unknown catalog entry")
+            if existing is None:
+                key = ("dataset-" if category == "datasets" else "model-") + uuid4().hex[:14]
+                existing = {"id": key, "revision": text(body.get("revision"), "Revision", 100), "archived": False}
+                if category == "datasets":
+                    if any(row["path"] == source and row["kind"] == body["kind"]
+                           for row in self.entries["datasets"].values()):
+                        raise ValueError("This dataset folder is already registered")
+                    existing.update(path=source, kind=body["kind"])
+                else:
+                    runtime = body.get("runtime")
+                    if not isinstance(runtime, str) or not self.available(runtime):
+                        raise ValueError("Choose an installed model runtime")
+                    existing["runtime"] = runtime
+            archived = body.get("archived", existing["archived"])
+            if not isinstance(archived, bool):
+                raise ValueError("Archive status must be true or false")
+            entry = {
+                **existing, "archived": archived,
+                "name": text(body.get("name", existing.get("name")), "Name", 100),
+                "notes": text(body.get("notes", existing.get("notes", "")), "Notes", 2000, required=False),
+            }
+            catalog = {**self.entries, category: {**self.entries[category], key: entry}}
+            # Persist before making the new state visible to API requests.
+            write(self.path, catalog)
+            self.entries = catalog
+            if category == "datasets":
+                dataset = self.datasets.get(key)
+                if dataset:
+                    dataset.name = entry["name"]
+                else:
+                    self.datasets[key] = self.make_dataset(entry)
+            return entry

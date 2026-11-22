@@ -32,3 +32,11 @@ Open `http://127.0.0.1:8767`. With the original local checkout layout, Studio di
 The current browser workflow supports the Minnie column and L2/3 archive with the published and downloaded profiles. It records population soma voltage and spikes. Minnie also supports selected branch-voltage probes. The Web UI submits single-process threaded jobs; the Slurm CLI still supports pre-sharded MPI Minnie runs. The current server binds to loopback for development and assumes a trusted local user.
 
 The downloaded model uses the existing `rerun.py` adapter alongside its compiled mechanism library and `cell_no_field.py`. Configure that path on each host. For a published-only workspace, leave `custom_launcher` unset.
+
+## Manage datasets and models
+
+Open **Catalog** to register prepared datasets and model entries, edit names and notes, and archive or restore revisions. Dataset registration links a folder on the compute host. Use the prepared Minnie layout or a layer archive containing `L23_all.csv` and `SWC_L23/`. The host can set `dataset_roots` to the approved intake directories. Studio defaults to the parent folders of the configured datasets.
+
+Model entries point to a runtime already installed on the host. The published ModelDB profile and configured downloaded mechanisms appear by default. To offer another downloaded-style runtime, have the host operator add an entry such as `"custom-v2": {"name": "Custom v2", "launcher": "/path/to/v2/rerun.py"}` under `model_runtimes` in the [host configuration](docs/studio.example.json). Its launcher must implement the same `load_custom_model` and `annotate` interface as the existing custom launcher, with its compiled mechanisms and `cell_no_field.py` alongside it.
+
+Register a new entry when the dataset revision or runtime changes. Archiving removes an entry from new experiments and keeps saved runs available. The catalog persists as `catalog.json` in the configured Studio state directory.

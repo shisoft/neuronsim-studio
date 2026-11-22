@@ -8,15 +8,17 @@ import shutil
 import subprocess
 from urllib.parse import parse_qs, urlsplit
 
-from .catalog import Dataset, ROOT, load_settings, recording
+from .catalog import ROOT, load_settings, recording
 from .jobs import Jobs
+from .registry import Registry
 
 
 def make_handler(settings):
-    datasets = {key: Dataset(key, path) for key, path in settings["data"].items()}
+    registry = Registry(settings)
+    datasets = registry.datasets
     saved = {key: Path(path) for key, path in settings.get("reference_runs", {}).items()
              if (Path(path) / "summary.json").is_file()}
-    jobs = Jobs(settings, datasets)
+    jobs = Jobs(settings, registry)
 
     def folder(key):
         return saved[key] if key in saved else jobs.folder(key)
@@ -63,6 +65,9 @@ def make_handler(settings):
                     if not 0 < length <= 160000 or self.headers.get_content_type() != "application/json":
                         raise ValueError("Expected a JSON request under 160 kB")
                     body = json.loads(self.rfile.read(length))
+                    if route[:2] == ["api", "catalog"] and len(route) in (3, 4):
+                        key = route[3] if len(route) == 4 else None
+                        return self.send_json(registry.change(route[2], key, body), 200 if key else 201)
                     if route == ["api", "estimate"]:
                         return self.send_json(jobs.estimate(jobs.validate(body)))
                     if route == ["api", "runs"]:
@@ -73,12 +78,14 @@ def make_handler(settings):
 
                 if url.path in ("/", "/app.js", "/style.css"):
                     return self.file(ROOT / "web" / (url.path[1:] or "index.html"))
+                if route == ["api", "catalog", "manage"]:
+                    return self.send_json(registry.listing())
                 if route == ["api", "catalog"]:
+                    items = registry.listing()
                     return self.send_json({
-                        "datasets": [{"id": d.key, "name": d.name, "revision": d.revision} for d in datasets.values()],
-                        "models": [{"id": "published", "name": "ModelDB 241165 · cACint209"}] +
-                                  ([{"id": "downloaded", "name": "Downloaded regional mechanisms"}]
-                                   if Path(settings.get("custom_launcher") or "/nonexistent").is_file() else []),
+                        "datasets": [{k: entry[k] for k in ("id", "name", "revision", "kind", "archived")}
+                                     for entry in items["datasets"]],
+                        "models": items["models"],
                         "references": [{"id": name, "dataset": name.split("-")[0], "model": name.split("-")[1]}
                                        for name in saved],
                         "scheduler": jobs.scheduler, "max_threads": settings.get("max_threads", 16),

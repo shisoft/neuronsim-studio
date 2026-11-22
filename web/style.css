@@ -762,3 +762,84 @@ input[type="range"] {
   border-radius: 4px;
   background: linear-gradient(90deg, #5359ef, #3df3e7, #f69047);
 }
+.catalog-tabs {
+  margin-bottom: 14px;
+}
+.catalog-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(295px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.catalog-item {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 13px 15px;
+  border-bottom: 1px solid var(--line);
+}
+.catalog-item:last-child {
+  border-bottom: 0;
+}
+.catalog-entry {
+  flex: 1;
+  min-width: 0;
+}
+.catalog-entry strong {
+  font-size: 15px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.catalog-entry p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.catalog-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.catalog-form label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.catalog-form .wide {
+  grid-column: 1 / -1;
+}
+.catalog-form input,
+.catalog-form select,
+.catalog-form textarea {
+  min-width: 0;
+  width: 100%;
+}
+.catalog-form input[readonly] {
+  color: var(--muted);
+}
+.catalog-form textarea {
+  font: inherit;
+  resize: vertical;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--field);
+  padding: 7px 10px;
+}
+.catalog-form details {
+  color: var(--muted);
+  font-size: 13px;
+}
+.catalog-form li {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 800px) {
+  .catalog-layout {
+    grid-template-columns: 1fr;
+  }
+  .catalog-item {
+    flex-wrap: wrap;
+  }
+}
