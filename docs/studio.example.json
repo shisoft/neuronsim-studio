@@ -1,0 +1,20 @@
+{
+  "engine": "/absolute/path/to/NeuronSim",
+  "custom_launcher": "/absolute/path/to/custom-model/rerun.py",
+  "data": {
+    "minnie": "/absolute/path/to/Minnie/data",
+    "l23": "/absolute/path/to/layer-archive"
+  },
+  "reference_runs": {
+    "minnie-published": "/absolute/path/to/published/long_protocol",
+    "minnie-downloaded": "/absolute/path/to/downloaded/long_protocol",
+    "l23-published": "/absolute/path/to/published/l23",
+    "l23-downloaded": "/absolute/path/to/downloaded/l23"
+  },
+  "scheduler": "slurm",
+  "partition": "neuronsim",
+  "memory": "16G",
+  "time": "00:30:00",
+  "max_threads": 32,
+  "state": "/absolute/path/to/private/studio-runs"
+}

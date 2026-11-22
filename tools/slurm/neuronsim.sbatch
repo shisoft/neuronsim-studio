@@ -21,6 +21,7 @@ threads=${SLURM_CPUS_PER_TASK:?missing Slurm CPU allocation}
 case "$runner" in
     minnie) command=("$python" -u -m neuronsim) ;;
     l23) command=("$python" -u tools/run_l23.py) ;;
+    studio) command=("$python" -u "$1"); shift ;;
     *) echo "Unknown runner $runner" >&2; exit 2 ;;
 esac
 
@@ -45,7 +46,7 @@ from pathlib import Path
 import sys
 
 results = Path(sys.argv[1])
-summaries = list(results.glob("*/summary.json"))
+summaries = [path for path in results.glob("*/summary.json") if not path.parent.name.startswith("_")]
 if not summaries or any(
     not (summary.parent / "recordings.npz").stat().st_size for summary in summaries
 ):

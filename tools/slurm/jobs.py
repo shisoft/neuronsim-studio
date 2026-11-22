@@ -125,7 +125,7 @@ def main():
     launch = commands.add_parser("submit")
     for command in (launch, *(commands.add_parser(name) for name in ("status", "cancel", "logs"))):
         command.add_argument("run", type=Path, help="Unique run attempt directory")
-    launch.add_argument("--runner", choices=("minnie", "l23"), required=True)
+    launch.add_argument("--runner", choices=("minnie", "l23", "studio"), required=True)
     launch.add_argument("--repo", type=Path, default=DEFAULT_ENGINE, help="NeuronSim checkout (defaults to sibling NeuronSim)")
     launch.add_argument("--python", type=Path, help="Defaults to the checkout’s .venv/bin/python")
     launch.add_argument("--partition", default="neuronsim")

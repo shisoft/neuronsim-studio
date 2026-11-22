@@ -1,0 +1,1385 @@
+"use strict";
+
+const $ = (selector) => document.querySelector(selector);
+const page = $("#page");
+const familiar = [
+  "864691135395143157",
+  "864691136444943747",
+  "864691135561619681",
+];
+const deepLink = new URLSearchParams(location.search);
+const initialDataset = deepLink.get("dataset") || "minnie";
+const state = {
+  catalog: null,
+  datasets: {},
+  dataset: initialDataset,
+  selected: { [initialDataset]: deepLink.get("cell") },
+  replayId: deepLink.get("run"),
+  drafts: {},
+  runList: [],
+  view: "",
+  mode: "cell",
+  search: "",
+  kind: "",
+  order: "default",
+  limit: 80,
+  yaw: -0.17,
+  pitch: 0.12,
+  zoom: 1,
+  detail: null,
+  neighbors: "incoming",
+  time: 0,
+};
+const numbers = new Intl.NumberFormat("en-US");
+const esc = (value) =>
+  String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+const fmt = (n) => numbers.format(n);
+const route = (name) => {
+  if (location.hash === "#" + name) render();
+  else location.hash = name;
+};
+const options = (rows, current) =>
+  rows
+    .map(
+      ([key, label]) =>
+        `<option value="${esc(key)}"${key === current ? " selected" : ""}>${esc(label)}</option>`,
+    )
+    .join("");
+const button = (label, attrs = "", cls = "") =>
+  `<button class="btn ${cls}" ${attrs}>${label}</button>`;
+const header = (title, caption, right = "") =>
+  `<section class="page-head"><div><h1>${title}</h1><p>${esc(caption)}</p></div>${right}</section>`;
+const panel = (title, body, right = "") =>
+  `<section class="panel"><div class="panel-title"><h2>${title}</h2>${right}</div>${body}</section>`;
+const colors = { 1: "#ffe6ae", 2: "#b294ff", 3: "#63eace", 4: "#78cdff" };
+const data = () => state.datasets[state.dataset];
+const selected = () => state.selected[state.dataset];
+const currentCell = () => data()?.index[selected()];
+const cellUrl = (root) => `/api/datasets/${state.dataset}/${root}`;
+const resultUrl = (id, resource) => `/api/runs/${id}/${resource}`;
+const activeStates = new Set([
+  "RUNNING",
+  "QUEUED",
+  "PENDING",
+  "CONFIGURING",
+  "COMPLETING",
+  "SUSPENDED",
+]);
+let epoch = 0,
+  toastTimer,
+  pollTimer,
+  replayTimer,
+  estimateTimer,
+  frameTimer;
+let viewCanvas,
+  transform,
+  renderedSomas = [];
+
+async function api(url, value) {
+  const response = await fetch(
+    url,
+    value === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(value),
+        },
+  );
+  const json = await response.json();
+  if (!response.ok)
+    throw Error(json.error || `Request failed (${response.status})`);
+  return json;
+}
+function toast(message) {
+  const node = $("#toast");
+  node.textContent = message;
+  node.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    node.hidden = true;
+  }, 5300);
+}
+const handle = (operation) => async (event) => {
+  try {
+    await operation(event);
+  } catch (error) {
+    toast(error.message);
+  }
+};
+const runsFor = () => [
+  ...state.runList
+    .filter(
+      (r) => r.experiment.dataset === state.dataset && r.state === "COMPLETED",
+    )
+    .map((r) => ({
+      id: r.id,
+      model: r.experiment.model,
+      title: `Experiment · ${r.id.slice(0, 8)}`,
+    })),
+  ...state.catalog.references
+    .filter((r) => r.dataset === state.dataset)
+    .map((r) => ({
+      ...r,
+      title:
+        r.model === "published"
+          ? "Reference · ModelDB 241165"
+          : "Reference · Downloaded mechanisms",
+    })),
+];
+const nameFor = (id) => runsFor().find((r) => r.id === id)?.title || id;
+
+async function loadDataset() {
+  if (!data()) {
+    const payload = await api("/api/datasets/" + state.dataset);
+    payload.index = Object.fromEntries(payload.cells.map((c) => [c.id, c]));
+    state.datasets[payload.id] = payload;
+  }
+  if (!data().index[selected()])
+    state.selected[state.dataset] =
+      state.dataset === "minnie" && data().index[familiar[0]]
+        ? familiar[0]
+        : data().cells.find((c) => c.eligible)?.id;
+}
+async function choose(root) {
+  if (!data().index[root]) return;
+  state.selected[state.dataset] = root;
+  state.detail = null;
+  if (["replay", "compare"].includes(state.view)) stopReplay();
+  await render();
+}
+function defaultDraft() {
+  const minnie = state.dataset === "minnie";
+  const roots = (
+    minnie
+      ? familiar
+      : [
+          selected(),
+          ...data()
+            .cells.filter((c) => c.eligible)
+            .map((c) => c.id),
+        ]
+  )
+    .filter(
+      (root, i, arr) => data().index[root]?.eligible && arr.indexOf(root) === i,
+    )
+    .slice(0, 3);
+  return {
+    dataset: state.dataset,
+    model: "published",
+    simulate: roots,
+    stimulate: [roots[0]],
+    branches: minnie ? [roots[0]] : [],
+    duration: 25,
+    onset: minnie ? 5 : 0,
+    pulse: minnie ? 10 : 1,
+    amplitude: minnie ? 0.5 : 1,
+    weight: 0.01,
+    threads: Math.min(4, state.catalog.max_threads),
+  };
+}
+function draft() {
+  return (state.drafts[state.dataset] ||= defaultDraft());
+}
+
+function canvasSize(canvas) {
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  const width = canvas.clientWidth,
+    height = canvas.clientHeight;
+  if (!width || !height) return null;
+  if (
+    canvas.width !== Math.round(width * ratio) ||
+    canvas.height !== Math.round(height * ratio)
+  ) {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  return { ctx, w: width, h: height };
+}
+const voltageColor = (v) => {
+  if (!Number.isFinite(v)) return "#4b6176";
+  const f = Math.min(1, Math.max(0, (v + 85) / 115));
+  return `hsl(${236 - f * 204} 86% ${52 + f * 10}%)`;
+};
+function makeTransform(points) {
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity];
+  for (const point of points)
+    for (let i = 0; i < 3; i++) {
+      min[i] = Math.min(min[i], point[i]);
+      max[i] = Math.max(max[i], point[i]);
+    }
+  return {
+    center: min.map((v, i) => (v + max[i]) / 2),
+    span: Math.max(1, ...max.map((v, i) => v - min[i])),
+  };
+}
+function drawMorph() {
+  if (!viewCanvas?.isConnected || !transform) return;
+  const size = canvasSize(viewCanvas);
+  if (!size) return;
+  const { ctx, w, h } = size;
+  const { center, span } = transform;
+  const scale = ((Math.min(w, h) * 0.84) / span) * state.zoom;
+  const cy = Math.cos(state.yaw),
+    sy = Math.sin(state.yaw),
+    cp = Math.cos(state.pitch),
+    sp = Math.sin(state.pitch);
+  const project = ([a, b, c]) => {
+    const x = a - center[0],
+      y = b - center[1],
+      z = c - center[2],
+      d = sy * x + cy * z;
+    return [
+      w * 0.5 + (cy * x - sy * z) * scale,
+      h * 0.52 + (cp * y - sp * d) * scale,
+    ];
+  };
+  renderedSomas = [];
+  if (state.mode === "network") {
+    for (const item of data().cells) {
+      const [x, y] = project(item.position);
+      renderedSomas.push([x, y, item.id]);
+      const idx = state.voltageIndex?.[item.id];
+      ctx.fillStyle =
+        state.frame && idx !== undefined
+          ? voltageColor(state.frame.soma[idx])
+          : (state.view === "replay" || state.view === "compare") && state.frame
+            ? "#40516a"
+            : item.ei === "I"
+              ? "#b294ff"
+              : "#66cfcf";
+      ctx.globalAlpha = item.id === selected() ? 1 : 0.76;
+      ctx.beginPath();
+      ctx.arc(x, y, item.id === selected() ? 4 : 2, 0, 7);
+      ctx.fill();
+      if (item.id === selected()) {
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(x, y, 7, 0, 7);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+  } else if (state.detail?.id === selected()) {
+    const cell = state.detail,
+      geometry = state.geometry,
+      values = state.frame?.branch;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (geometry?.length && values?.length === geometry.length) {
+      geometry.forEach((points, i) => {
+        ctx.strokeStyle = voltageColor(values[i]);
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        points.forEach((p, j) => {
+          const pt = project(p);
+          if (j) ctx.lineTo(...pt);
+          else ctx.moveTo(...pt);
+        });
+        ctx.stroke();
+      });
+    } else {
+      const points = cell.points.map(project);
+      for (const type of [2, 3, 4, 1]) {
+        ctx.strokeStyle = colors[type];
+        ctx.globalAlpha = type === 2 ? 0.51 : 0.81;
+        ctx.lineWidth = type === 2 ? 0.71 : 1.03;
+        ctx.beginPath();
+        cell.parents.forEach((parent, i) => {
+          if (parent >= 0 && cell.types[i] === type) {
+            ctx.moveTo(...points[parent]);
+            ctx.lineTo(...points[i]);
+          }
+        });
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    const soma = cell.types.indexOf(1);
+    if (soma >= 0) {
+      const [x, y] = project(cell.points[soma]);
+      const cellIndex = state.voltageIndex?.[cell.id];
+      ctx.shadowBlur = 14;
+      ctx.shadowColor = "#8efddd";
+      ctx.fillStyle = state.frame
+        ? voltageColor(state.frame.soma[cellIndex])
+        : "#fff0bb";
+      ctx.beginPath();
+      ctx.arc(x, y, 4.5, 0, 7);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+  }
+  const suggested = 50 / scale,
+    power = 10 ** Math.floor(Math.log10(suggested)),
+    unit = power * Math.max(1, Math.floor(suggested / power));
+  ctx.strokeStyle = "#a4b9cc";
+  ctx.fillStyle = "#a4b9cc";
+  ctx.lineWidth = 1;
+  ctx.font = "11px monospace";
+  const x = w - 104,
+    y = h - 20;
+  ctx.beginPath();
+  ctx.moveTo(x, y - 5);
+  ctx.lineTo(x, y);
+  ctx.lineTo(x + unit * scale, y);
+  ctx.lineTo(x + unit * scale, y - 5);
+  ctx.stroke();
+  ctx.fillText(`${Number(unit.toPrecision(2))} µm`, x, y - 9);
+}
+function attachMorph() {
+  viewCanvas = $("#morph");
+  if (!viewCanvas) return;
+  const capture = viewCanvas;
+  const resize = new ResizeObserver(() => drawMorph());
+  resize.observe(capture);
+  capture.addEventListener("studio-dispose", () => resize.disconnect(), {
+    once: true,
+  });
+  transform = makeTransform(
+    state.mode === "network"
+      ? data().cells.map((c) => c.position)
+      : state.detail?.points || [[0, 0, 0]],
+  );
+  let drag;
+  capture.onpointerdown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, shift: 0 };
+    capture.setPointerCapture(e.pointerId);
+  };
+  capture.onpointermove = (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x,
+      dy = e.clientY - drag.y;
+    drag = {
+      x: e.clientX,
+      y: e.clientY,
+      shift: drag.shift + Math.abs(dx) + Math.abs(dy),
+    };
+    state.yaw += dx * 0.011;
+    state.pitch += dy * 0.011;
+    drawMorph();
+  };
+  capture.onpointerup = handle(async (e) => {
+    if (drag?.shift < 5 && state.mode === "network") {
+      const box = capture.getBoundingClientRect();
+      let best = 9,
+        root;
+      for (const [x, y, id] of renderedSomas) {
+        const d = Math.hypot(x - e.clientX + box.left, y - e.clientY + box.top);
+        if (d < best) {
+          best = d;
+          root = id;
+        }
+      }
+      if (root) await choose(root);
+    }
+    drag = null;
+  });
+  capture.onpointercancel = () => {
+    drag = null;
+  };
+  capture.onwheel = (e) => {
+    e.preventDefault();
+    state.zoom = Math.min(
+      6,
+      Math.max(0.35, state.zoom * Math.exp(-e.deltaY * 0.001)),
+    );
+    drawMorph();
+  };
+  capture.onkeydown = (e) => {
+    if (
+      !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "-"].includes(
+        e.key,
+      )
+    )
+      return;
+    e.preventDefault();
+    state.yaw +=
+      e.key === "ArrowLeft" ? -0.15 : e.key === "ArrowRight" ? 0.15 : 0;
+    state.pitch +=
+      e.key === "ArrowUp" ? -0.15 : e.key === "ArrowDown" ? 0.15 : 0;
+    state.zoom = Math.min(
+      6,
+      Math.max(
+        0.35,
+        state.zoom * (e.key === "+" ? 1.2 : e.key === "-" ? 0.83 : 1),
+      ),
+    );
+    drawMorph();
+  };
+  drawMorph();
+}
+function viz(replay = false) {
+  const style =
+    state.mode === "network" ? "Soma map" : "Reconstructed skeleton";
+  return panel(
+    "Morphology",
+    `<div class="viz"><canvas id="morph" tabindex="0" aria-label="Rotatable neuron morphology"></canvas><span class="viz-badge">${style}</span></div>
+    <div class="viz-footer"><span>${state.mode === "network" ? "Select a soma · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
+    <div class="key">${
+      replay
+        ? '<span class="voltage-range">−85 <i></i> +30 mV</span>'
+        : '<span style="--key:#ffe6ae">Soma</span><span style="--key:#b294ff">Axon</span><span style="--key:#63eace">Basal</span><span style="--key:#78cdff">Apical</span>'
+    }</div></div>`,
+    `<div class="row">${button(state.mode === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
+  );
+}
+function hookViz() {
+  attachMorph();
+  $("#mode").onclick = () => {
+    state.mode = state.mode === "cell" ? "network" : "cell";
+    state.zoom = 1;
+    render();
+  };
+  $("#reset").onclick = () => {
+    state.yaw = -0.17;
+    state.pitch = 0.12;
+    state.zoom = 1;
+    drawMorph();
+  };
+}
+function cellPanel() {
+  const c = currentCell(),
+    d = state.detail;
+  if (!c)
+    return panel("Cell inspector", '<div class="empty">Select a cell.</div>');
+  const partners = d?.[state.neighbors] || [];
+  return panel(
+    "Cell inspector",
+    `<div class="panel-body">
+    <div class="kicker">Root ID</div><div class="mono meta-id">${esc(c.id)}</div>
+    <div class="pillrow"><span class="pill">${esc(c.type)}</span>${c.ei ? `<span class="pill">${c.ei === "E" ? "Excitatory" : "Inhibitory"}</span>` : ""}
+    <span class="pill ${c.eligible ? "ok" : "warn"}">${c.eligible ? "Usable geometry" : "Zero-radius points"}</span></div>
+    <div class="stats"><div><strong>${fmt(d?.points.length || 0)}</strong><span>SWC points</span></div>
+      <div><strong>${fmt(c.incoming)}</strong><span>Incoming</span></div><div><strong>${fmt(c.outgoing)}</strong><span>Outgoing</span></div></div>
+    <div class="actions"><a class="btn small" href="${cellUrl(c.id)}/swc" download>Download SWC</a>
+    ${c.eligible ? button("Use in experiment", 'id="use-cell"', "small") : ""}</div>
+    <div class="subhead">Connected partners</div><select id="direction" aria-label="Partner direction">${options(
+      [
+        ["incoming", "Upstream"],
+        ["outgoing", "Downstream"],
+      ],
+      state.neighbors,
+    )}</select>
+    <div>${
+      partners
+        .slice(0, 6)
+        .map(
+          (p) =>
+            `<button data-select="${p.id}" class="partner"><span class="mono">${p.id}</span><span class="count">${fmt(p.count)}</span></button>`,
+        )
+        .join("") || '<p class="notice">No contacts in this direction.</p>'
+    }</div>
+    <p class="notice">Counts within the selected dataset.</p>
+  </div>`,
+  );
+}
+function connectCellPanel() {
+  $("#direction").onchange = (e) => {
+    state.neighbors = e.target.value;
+    render();
+  };
+  if ($("#use-cell"))
+    $("#use-cell").onclick = () => {
+      const spec = draft(),
+        root = selected();
+      if (!spec.simulate.includes(root)) spec.simulate.push(root);
+      route("experiment");
+      toast("Cell added to the simulation selection.");
+    };
+}
+function hookSelects() {
+  page.querySelectorAll("[data-select]").forEach((node) => {
+    node.onclick = handle(() => choose(node.dataset.select));
+  });
+}
+function browserTable() {
+  const list = data().cells;
+  const types = [...new Set(list.map((c) => c.type))].sort();
+  return panel(
+    "Cells",
+    `<div class="table-wrap"><table><thead><tr><th>Root ID</th><th>Cell type</th><th>Incoming</th><th>Outgoing</th><th>Geometry</th></tr></thead>
+    <tbody id="cell-rows"></tbody></table></div><div class="viz-footer"><span id="cell-count"></span>${button("Show more", 'id="more"', "small")}</div>`,
+    `<div class="filters"><input id="search" type="search" placeholder="Search root ID" aria-label="Search root ID" value="${esc(state.search)}">
+    <select id="kind" aria-label="Cell type">${options([["", "All cell types"], ...types.map((t) => [t, t])], state.kind)}</select>
+    <select id="rank" aria-label="Rank cells">${options(
+      [
+        ["default", "Dataset order"],
+        ["incoming", "Most incoming"],
+        ["outgoing", "Most outgoing"],
+      ],
+      state.order,
+    )}</select></div>`,
+  );
+}
+function updateTable() {
+  let list = data().cells.filter(
+    (c) =>
+      c.id.includes(state.search) && (!state.kind || c.type === state.kind),
+  );
+  if (state.order !== "default")
+    list = list.slice().sort((a, b) => b[state.order] - a[state.order]);
+  $("#cell-rows").innerHTML =
+    list
+      .slice(0, state.limit)
+      .map(
+        (
+          c,
+        ) => `<tr data-cell="${c.id}" class="${c.id === selected() ? "selected" : ""}">
+    <td><button class="partner mono" data-select="${c.id}">${c.id}</button></td><td>${esc(c.type)}</td><td>${fmt(c.incoming)}</td><td>${fmt(c.outgoing)}</td>
+    <td><span class="pill ${c.eligible ? "ok" : "warn"}">${c.eligible ? "Ready" : "Excluded"}</span></td></tr>`,
+      )
+      .join("") || '<tr><td colspan="5">No matching cells.</td></tr>';
+  $("#cell-count").textContent =
+    `Showing ${fmt(Math.min(list.length, state.limit))} of ${fmt(list.length)}`;
+  $("#more").hidden = list.length <= state.limit;
+  hookSelects();
+  $("#cell-rows")
+    .querySelectorAll("tr[data-cell]")
+    .forEach(
+      (row) =>
+        (row.onclick = handle(async (e) => {
+          if (!e.target.closest("button")) await choose(row.dataset.cell);
+        })),
+    );
+}
+async function explore(token) {
+  const detail =
+    state.detail?.id === selected()
+      ? state.detail
+      : await api(cellUrl(selected()));
+  if (token !== epoch) return;
+  state.detail = detail;
+  page.innerHTML =
+    header(
+      "Explore",
+      `${data().name} · ${data().revision} · ${fmt(data().cells.length)} cells`,
+      button("New experiment", 'id="new-run"', "primary"),
+    ) +
+    `<div class="layout"><div class="stack">${viz()}${browserTable()}</div>${cellPanel()}</div>`;
+  hookViz();
+  connectCellPanel();
+  updateTable();
+  $("#new-run").onclick = () => route("experiment");
+  $("#search").oninput = (e) => {
+    state.search = e.target.value.trim();
+    state.limit = 80;
+    updateTable();
+  };
+  $("#kind").onchange = (e) => {
+    state.kind = e.target.value;
+    state.limit = 80;
+    updateTable();
+  };
+  $("#rank").onchange = (e) => {
+    state.order = e.target.value;
+    updateTable();
+  };
+  $("#more").onclick = () => {
+    state.limit += 80;
+    updateTable();
+  };
+}
+function numberField(name, label, value, min, max, step) {
+  return `<label>${label}<input id="f-${name}" type="number" required value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
+}
+async function experiment(token) {
+  const spec = draft(),
+    l23 = state.dataset === "l23";
+  page.innerHTML =
+    header(
+      "Experiment",
+      data().name,
+      button("Open jobs", 'id="open-runs"', ""),
+    ) +
+    `<form id="experiment" class="layout"><div class="stack">
+    ${panel(
+      "Model and protocol",
+      `<div class="panel-body field-grid">
+      <label>Channel model<select id="f-model">${options(
+        state.catalog.models.map((m) => [m.id, m.name]),
+        spec.model,
+      )}</select></label>
+      <label>Compute threads<input id="f-threads" type="number" required value="${spec.threads}" min="1" max="${state.catalog.max_threads}" step="1"></label>
+      ${numberField("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
+      ${numberField("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
+      ${l23 ? "" : numberField("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, 0.025) + numberField("pulse", "Pulse width (ms)", spec.pulse, 0.025, 1000, 0.025)}
+      ${numberField("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
+      <div class="notice">0.025 ms timestep · 0.1 ms recordings${l23 ? " · 1 ms pulse at onset" : ""}</div>
+    </div>`,
+    )}
+    ${panel(
+      "Cell selections",
+      `<div class="panel-body"><div class="filters">
+      <input id="pick-cell" type="search" placeholder="Find a root ID" aria-label="Find a cell">
+      ${button("All usable cells", 'type="button" id="all-cells"', "small")}
+      ${button("Reset selection", 'type="button" id="reset-cells"', "small")}
+      ${button("Load 1 s reference", 'type="button" id="load-recipe"', "small")}</div>
+      <p class="notice">Soma voltage and spikes are recorded for all simulated cells.${l23 ? " L2/3 supports one stimulus target." : " Choose up to eight cells for detailed branch voltage."}</p>
+      <div id="selections" class="selection"></div></div>`,
+    )}
+    </div><div class="stack">${panel(
+      "Launch review",
+      `<div class="panel-body">
+    <div id="preview"></div><p class="notice" id="cut"></p><p class="error" id="form-error" hidden></p>
+    <div class="actions" style="margin-top:13px">${button("Start simulation", 'type="submit" id="launch"', "primary")}</div>
+    </div>`,
+    )}${panel(
+      "Execution",
+      `<div class="panel-body"><span class="pill ok">${state.catalog.scheduler === "slurm" ? "Slurm" : "Local queue"}</span>
+    <p class="notice">The run saves its exact cell IDs, settings, and source data hashes.</p></div>`,
+    )}</div></form>`;
+  $("#open-runs").onclick = () => route("runs");
+  const fields = [
+    "model",
+    "duration",
+    "amplitude",
+    "weight",
+    "threads",
+    ...(l23 ? [] : ["onset", "pulse"]),
+  ];
+  const refresh = () => {
+    if (token !== epoch) return;
+    $("#preview").innerHTML =
+      `<div class="stats"><div><strong>${fmt(spec.simulate.length)}</strong><span>Simulate</span></div>
+      <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div><div><strong>${fmt(spec.branches.length)}</strong><span>Branch probes</span></div></div>`;
+    clearTimeout(estimateTimer);
+    estimateTimer = setTimeout(async () => {
+      try {
+        const check = await api("/api/estimate", spec);
+        if (token !== epoch) return;
+        $("#cut").textContent =
+          `${fmt(check.retained)} contacts retained · ${fmt(check.incoming_cut)} incoming and ${fmt(check.outgoing_cut)} outgoing omitted.`;
+        $("#form-error").hidden = true;
+        $("#launch").disabled = false;
+      } catch (error) {
+        if (token !== epoch) return;
+        $("#cut").textContent = "";
+        $("#form-error").textContent = error.message;
+        $("#form-error").hidden = false;
+        $("#launch").disabled = true;
+      }
+    }, 180);
+  };
+  const displaySelection = () => {
+    const match = $("#pick-cell").value.trim();
+    const optionsList = match
+      ? data()
+          .cells.filter((c) => c.eligible && c.id.includes(match))
+          .map((c) => c.id)
+          .slice(0, 40)
+      : [
+          ...new Set([
+            ...spec.stimulate,
+            ...spec.branches,
+            ...spec.simulate.slice(0, 15),
+            selected(),
+          ]),
+        ].filter((id) => data().index[id]?.eligible);
+    $("#selections").innerHTML =
+      optionsList
+        .map(
+          (
+            id,
+          ) => `<div class="set-row"><span class="mono">${id}</span><div class="tiny-selectors">
+      ${[
+        ["simulate", "Simulate"],
+        ["stimulate", "Stimulate"],
+        ...(l23 ? [] : [["branches", "Branch"]]),
+      ]
+        .map(
+          ([key, label]) =>
+            `<label><input type="checkbox" data-group="${key}" data-root="${id}" ${spec[key].includes(id) ? "checked" : ""}>${label}</label>`,
+        )
+        .join("")}</div></div>`,
+        )
+        .join("") || '<p class="notice">No usable cells match this search.</p>';
+    $("#selections")
+      .querySelectorAll("input")
+      .forEach(
+        (input) =>
+          (input.onchange = () => {
+            const { group, root } = input.dataset;
+            if (input.checked) {
+              if (group === "stimulate" && l23) spec.stimulate = [root];
+              else if (!spec[group].includes(root)) spec[group].push(root);
+              if (!spec.simulate.includes(root)) spec.simulate.push(root);
+            } else {
+              spec[group] = spec[group].filter((id) => id !== root);
+              if (group === "simulate")
+                for (const related of ["stimulate", "branches"])
+                  spec[related] = spec[related].filter((id) => id !== root);
+            }
+            displaySelection();
+            refresh();
+          }),
+      );
+  };
+  fields.forEach(
+    (field) =>
+      ($("#f-" + field).oninput = (e) => {
+        spec[field] =
+          field === "model" ? e.target.value : e.target.valueAsNumber;
+        refresh();
+      }),
+  );
+  $("#pick-cell").oninput = displaySelection;
+  $("#all-cells").onclick = () => {
+    spec.simulate = data()
+      .cells.filter((c) => c.eligible)
+      .map((c) => c.id);
+    displaySelection();
+    refresh();
+  };
+  $("#reset-cells").onclick = () => {
+    state.drafts[state.dataset] = defaultDraft();
+    render();
+  };
+  $("#load-recipe").onclick = handle(async () => {
+    const reference = state.catalog.references.find(
+      (r) => r.dataset === state.dataset && r.model === "published",
+    );
+    if (!reference)
+      throw Error("The reference recordings are unavailable on this host.");
+    const info = await api(resultUrl(reference.id, "overview"));
+    if (token !== epoch) return;
+    spec.simulate = info.ids;
+    spec.stimulate = info.stimulus.cells || [info.stimulus.cell_id];
+    spec.branches = info.branches;
+    spec.duration = 1000;
+    spec.amplitude = info.stimulus.amplitude_na;
+    spec.onset = info.stimulus.onset_ms ?? 0;
+    spec.pulse = info.stimulus.duration_ms;
+    render();
+  });
+  $("#experiment").onsubmit = handle(async (e) => {
+    e.preventDefault();
+    $("#launch").disabled = true;
+    try {
+      const queued = await api("/api/runs", spec);
+      state.activeJob = queued.id;
+      toast(
+        queued.job_id
+          ? `Submitted Slurm job ${queued.job_id}.`
+          : "Experiment submitted.",
+      );
+      route("runs");
+    } catch (error) {
+      $("#launch").disabled = false;
+      throw error;
+    }
+  });
+  displaySelection();
+  refresh();
+}
+function statePill(s) {
+  const status = s.state;
+  return `<span class="pill ${status === "COMPLETED" ? "ok" : activeStates.has(status) ? "" : "warn"}">${esc(status.replaceAll("_", " "))}</span>`;
+}
+async function listRuns() {
+  state.runList = await api("/api/runs");
+}
+async function runs(token) {
+  await listRuns();
+  if (token !== epoch) return;
+  const reference = state.catalog.references.filter(
+    (r) => r.dataset === state.dataset,
+  );
+  const list = state.runList.filter(
+    (r) => r.experiment.dataset === state.dataset,
+  );
+  const current = list.find((r) => r.id === state.activeJob);
+  page.innerHTML =
+    header(
+      "Runs",
+      `${data().name} · ${state.catalog.scheduler === "slurm" ? "Slurm scheduler" : "Local scheduler"}`,
+      button("New experiment", 'id="new-run"', "primary"),
+    ) +
+    `<div class="stack">${panel(
+      "Experiments",
+      list
+        .map(
+          (
+            r,
+          ) => `<div class="job"><div><strong>${r.experiment.model === "published" ? "ModelDB 241165" : "Downloaded mechanisms"}</strong>
+       <small>${r.id.slice(0, 8)} · ${r.experiment.simulate.length} cells · ${r.experiment.duration} ms${r.job_id ? ` · Slurm #${esc(r.job_id)}` : ""}</small></div>
+       ${statePill(r)}<div class="actions">${button("Logs", `data-logs="${r.id}"`, "small")}${button("Duplicate", `data-duplicate="${r.id}"`, "small")}
+       ${r.state === "COMPLETED" ? button("Replay", `data-replay="${r.id}"`, "small") : activeStates.has(r.state) ? button("Cancel", `data-cancel="${r.id}"`, "small danger") : ""}</div></div>`,
+        )
+        .join("") ||
+        '<div class="empty">No experiments submitted for this dataset yet.</div>',
+    )}
+    ${
+      current
+        ? panel(
+            `Job log · ${current.job_id ? "Slurm #" + esc(current.job_id) : current.id.slice(0, 8)}`,
+            `<div class="panel-body"><div id="job-progress" class="notice">${esc(current.detail || current.state)}</div><pre class="log" id="job-log">Loading log…</pre></div>`,
+          )
+        : ""
+    }
+    ${panel("Saved reference runs", `<div class="panel-body references">${reference.map((r) => button(esc(nameFor(r.id)), `data-replay="${r.id}"`)).join("") || '<span class="muted">No saved reference runs on this host.</span>'}</div>`)}</div>`;
+  $("#new-run").onclick = () => route("experiment");
+  page.querySelectorAll("[data-replay]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.replayId = b.dataset.replay;
+        state.time = 0;
+        route("replay");
+      }),
+  );
+  page.querySelectorAll("[data-logs]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.activeJob = b.dataset.logs;
+        render();
+      }),
+  );
+  page.querySelectorAll("[data-duplicate]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.drafts[state.dataset] = structuredClone(
+          list.find((r) => r.id === b.dataset.duplicate).experiment,
+        );
+        route("experiment");
+      }),
+  );
+  page.querySelectorAll("[data-cancel]").forEach(
+    (b) =>
+      (b.onclick = handle(async () => {
+        b.disabled = true;
+        try {
+          await api(resultUrl(b.dataset.cancel, "cancel"), {});
+          toast("Cancellation requested.");
+          await render();
+        } catch (error) {
+          b.disabled = false;
+          throw error;
+        }
+      })),
+  );
+  if (current) {
+    const info = await api(resultUrl(current.id, "logs"));
+    if (token !== epoch) return;
+    $("#job-log").textContent = info.log || "Waiting for scheduler output…";
+    const progress = [
+      ...info.log.matchAll(
+        /(?:long_protocol: |Simulated )(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?) ms/g,
+      ),
+    ].at(-1);
+    if (progress)
+      $("#job-progress").textContent =
+        `${current.state} · ${progress[1]} / ${progress[2]} ms integrated`;
+  }
+  if (token === epoch && list.some((r) => activeStates.has(r.state)))
+    pollTimer = setTimeout(() => render(), 2600);
+}
+function stopReplay() {
+  clearInterval(replayTimer);
+  replayTimer = null;
+  clearTimeout(frameTimer);
+  if ($("#play")) $("#play").textContent = "Play";
+}
+function paintTrace(canvas, traces, duration, time) {
+  if (!canvas?.isConnected) return;
+  const surface = canvasSize(canvas);
+  if (!surface) return;
+  const { ctx, w, h } = surface,
+    x = (t) => 44 + (t / duration) * (w - 59);
+  const voltages = traces.filter((d) => d?.recorded);
+  const low = Math.min(-80, ...voltages.flatMap((d) => d.v)),
+    high = Math.max(30, ...voltages.flatMap((d) => d.v));
+  const y = (v) => h - 22 - ((v - low) / (high - low)) * (h - 36);
+  ctx.font = "11px monospace";
+  ctx.strokeStyle = "#2e435a";
+  ctx.fillStyle = "#a1b1c5";
+  ctx.lineWidth = 1;
+  for (const v of [-80, -40, 0, 30]) {
+    ctx.beginPath();
+    ctx.moveTo(44, y(v));
+    ctx.lineTo(w - 15, y(v));
+    ctx.stroke();
+    ctx.fillText(v + "", 12, y(v) + 4);
+  }
+  ctx.fillText("mV", 12, 13);
+  ctx.fillText("0", 43, h - 5);
+  ctx.fillText(duration + " ms", w - 64, h - 5);
+  traces.forEach((d, i) => {
+    if (!d?.recorded) return;
+    ctx.strokeStyle = i ? "#c3a4ff" : "#61e4c3";
+    ctx.lineWidth = 1.35;
+    ctx.beginPath();
+    let started = false;
+    for (let j = 0; j < d.t.length && d.t[j] <= duration; j++) {
+      const p = [x(d.t[j]), y(d.v[j])];
+      if (started) ctx.lineTo(...p);
+      else {
+        ctx.moveTo(...p);
+        started = true;
+      }
+    }
+    ctx.stroke();
+  });
+  if (!voltages.length) {
+    ctx.fillStyle = "#a1b1c5";
+    ctx.fillText("No voltage recording for this cell", 55, h / 2);
+  }
+  ctx.strokeStyle = "#f7c477";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x(time), 12);
+  ctx.lineTo(x(time), h - 22);
+  ctx.stroke();
+}
+function paintRaster(info, time) {
+  const canvas = $("#raster");
+  if (!canvas) return;
+  const surface = canvasSize(canvas);
+  if (!surface) return;
+  const { ctx, w, h } = surface,
+    x = (t) => 40 + (t / info.duration) * (w - 55),
+    y = (i) => h - 19 - (i / Math.max(1, info.ids.length - 1)) * (h - 35);
+  ctx.fillStyle = "#0f1927";
+  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = "#8195ac";
+  ctx.font = "11px monospace";
+  ctx.fillText("Cell", 9, 14);
+  ctx.fillText("0", 39, h - 4);
+  ctx.fillText(info.duration + " ms", w - 66, h - 4);
+  ctx.strokeStyle = "#2e435a";
+  ctx.strokeRect(40, 15, w - 55, h - 34);
+  for (const [t, root] of info.events) {
+    ctx.fillStyle = root === selected() ? "#ffd38f" : "#78cdff99";
+    ctx.fillRect(
+      x(t),
+      y(state.voltageIndex[root]),
+      root === selected() ? 3 : 1.4,
+      root === selected() ? 3 : 1.5,
+    );
+  }
+  ctx.strokeStyle = "#f7c477";
+  ctx.beginPath();
+  ctx.moveTo(x(time), 14);
+  ctx.lineTo(x(time), h - 19);
+  ctx.stroke();
+  canvas.onclick = handle(async (e) => {
+    const px = e.offsetX,
+      py = e.offsetY;
+    let best = 12,
+      event = null;
+    for (const [t, id] of info.events) {
+      const distance = Math.hypot(px - x(t), py - y(state.voltageIndex[id]));
+      if (distance < best) {
+        best = distance;
+        event = [t, id];
+      }
+    }
+    if (event) {
+      state.time = event[0];
+      await choose(event[1]);
+    } else if (state.setReplayTime)
+      state.setReplayTime(
+        Math.max(
+          0,
+          Math.min(info.duration, ((px - 40) / (w - 55)) * info.duration),
+        ),
+      );
+  });
+}
+function playbackControls(duration) {
+  return `<div class="transport">${button("Play", 'id="play"', "small")}${button("− frame", 'id="back"', "small")}${button("+ frame", 'id="forward"', "small")}
+    <input id="scrub" aria-label="Replay time" type="range" min="0" max="${duration}" step=".1" value="${state.time}">
+    <span id="time" class="time mono"></span><select id="speed" aria-label="Playback speed">${options(
+      [
+        ["0.5", "0.5×"],
+        ["1", "1×"],
+        ["2", "2×"],
+      ],
+      "1",
+    )}</select></div>`;
+}
+function connectPlayback(primaryId, info, token, afterDraw) {
+  let request = 0,
+    clip = [],
+    fetching = false;
+  const duration = info.duration,
+    dt = duration / Math.max(1, info.samples - 1);
+  const stop = () => {
+    stopReplay();
+    clip = [];
+  };
+  const display = (frame) => {
+    state.time = frame.time;
+    state.frame = frame;
+    if ($("#scrub")) $("#scrub").value = state.time;
+    if ($("#time")) $("#time").textContent = state.time.toFixed(1) + " ms";
+    afterDraw();
+  };
+  async function get(t, count = 1, step = 1) {
+    const query = new URLSearchParams({ cell: selected(), t, count, step });
+    const result = await api(resultUrl(primaryId, "frames") + "?" + query);
+    return result.times.map((time, i) => ({
+      time,
+      soma: result.soma[i],
+      branch: result.branch?.[i],
+    }));
+  }
+  async function seek(t) {
+    const turn = ++request;
+    const [frame] = await get(Math.max(0, Math.min(duration, t)));
+    if (token === epoch && turn === request) display(frame);
+  }
+  state.setReplayTime = (time) => {
+    stop();
+    seek(time).catch((e) => toast(e.message));
+  };
+  $("#scrub").oninput = (e) => {
+    stop();
+    const t = Number(e.target.value);
+    $("#time").textContent = t.toFixed(1) + " ms";
+    frameTimer = setTimeout(
+      () => seek(t).catch((error) => toast(error.message)),
+      55,
+    );
+  };
+  $("#back").onclick = () => state.setReplayTime(state.time - dt * 1.01);
+  $("#forward").onclick = () => state.setReplayTime(state.time + dt * 0.99);
+  $("#play").onclick = handle(async () => {
+    if (replayTimer) {
+      stop();
+      return;
+    }
+    if (state.time >= duration - 0.001) await seek(0);
+    if (token !== epoch) return;
+    $("#play").textContent = "Pause";
+    const speed = Number($("#speed").value),
+      step = Math.max(1, Math.round((2.5 * speed) / Math.max(dt, 0.01)));
+    replayTimer = setInterval(async () => {
+      if (token !== epoch || state.time >= duration - 0.0001) {
+        stop();
+        return;
+      }
+      if (!clip.length && !fetching) {
+        fetching = true;
+        try {
+          const frames = await get(state.time + step * dt * 0.995, 32, step);
+          if (token === epoch && replayTimer) clip = frames;
+        } catch (error) {
+          stop();
+          toast(error.message);
+        } finally {
+          fetching = false;
+        }
+      }
+      if (clip.length && token === epoch && replayTimer) display(clip.shift());
+    }, 44);
+  });
+  seek(state.time).catch((error) => toast(error.message));
+}
+function selectResult(id, label, choices, active) {
+  return `<label class="row"><span class="muted">${label}</span><select aria-label="${label}" id="${id}">${options(
+    choices.map((r) => [r.id, r.title]),
+    active,
+  )}</select></label>`;
+}
+async function replay(token) {
+  await listRuns();
+  if (token !== epoch) return;
+  const choices = runsFor();
+  if (!choices.length) {
+    page.innerHTML =
+      header("Replay", data().name) +
+      panel(
+        "Recordings",
+        '<div class="empty">Complete an experiment to start a replay.</div>',
+      );
+    return;
+  }
+  if (!choices.some((c) => c.id === state.replayId))
+    state.replayId =
+      choices.find((run) => run.id === state.dataset + "-downloaded")?.id ||
+      choices[0].id;
+  const id = state.replayId;
+  const info = await api(resultUrl(id, "overview"));
+  if (token !== epoch) return;
+  if (!info.ids.includes(selected()) && state.replaySeen !== id) {
+    state.selected[state.dataset] = info.branches[0] || info.ids[0];
+  }
+  state.replaySeen = id;
+  const root = selected();
+  const [detail, trace, geometry] = await Promise.all([
+    api(cellUrl(root)),
+    api(resultUrl(id, "trace") + "?cell=" + root),
+    api(resultUrl(id, "geometry") + "?cell=" + root),
+  ]);
+  if (token !== epoch) return;
+  state.detail = detail;
+  state.geometry = geometry;
+  state.frame = null;
+  state.voltageIndex = Object.fromEntries(
+    info.ids.map((value, i) => [value, i]),
+  );
+  state.time = Math.min(state.time, info.duration);
+  const link = (file, label) =>
+    `<a class="btn small" href="${resultUrl(id, file)}" download>${label}</a>`;
+  page.innerHTML =
+    header(
+      "Replay",
+      `${data().name} · ${fmt(info.ids.length)} recorded cells · ${info.duration} ms`,
+      selectResult("replay-run", "Recorded run", choices, id),
+    ) +
+    `<div class="layout"><div class="stack">
+    ${viz(true)}${panel("Playback", playbackControls(info.duration))}
+    ${panel(
+      "Spike raster",
+      '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster"></canvas>',
+      '<span class="muted mono">Click a spike to inspect</span>',
+    )}
+    ${panel("Soma voltage", '<canvas id="trace" class="chart" aria-label="Recorded soma voltage"></canvas>')}
+    </div><div class="stack">${panel(
+      "Recording",
+      `<div class="panel-body">
+      <div class="kicker">Selected cell</div><div class="mono meta-id">${root}</div>
+      <div class="pillrow"><span class="pill ${trace.recorded ? "ok" : "warn"}">${trace.recorded ? "Soma recorded" : "Soma unavailable"}</span>
+      <span class="pill ${geometry.length ? "ok" : ""}">${geometry.length ? "Branch voltage recorded" : "Skeleton geometry"}</span></div>
+      <p class="notice">${trace.recorded ? `${fmt(trace.spikes.length)} recorded spikes · ${fmt(info.samples)} time samples` : "This cell has no voltage trace in the selected run."}</p>
+      <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Run settings")}
+      ${info.branches.length ? link("branch_recordings.npz", "Branch NPZ") : ""}
+      ${state.runList.some((job) => job.id === id) ? link("manifest.json", "Experiment manifest") : ""}</div></div>`,
+    )}${cellPanel()}</div></div>`;
+  $("#replay-run").onchange = (e) => {
+    state.replayId = e.target.value;
+    state.time = 0;
+    render();
+  };
+  hookViz();
+  connectCellPanel();
+  hookSelects();
+  connectPlayback(id, info, token, () => {
+    drawMorph();
+    paintRaster(info, state.time);
+    paintTrace($("#trace"), [trace], info.duration, state.time);
+  });
+}
+async function compare(token) {
+  await listRuns();
+  if (token !== epoch) return;
+  const choices = runsFor();
+  if (choices.length < 2) {
+    page.innerHTML =
+      header("Compare", data().name) +
+      panel(
+        "Recorded runs",
+        '<div class="empty">Select a dataset with two completed runs.</div>',
+      );
+    return;
+  }
+  const keys = choices.map((r) => r.id);
+  const a = keys.includes(state.compareA)
+    ? state.compareA
+    : keys.find((id) => id === state.dataset + "-published") || keys[0];
+  const b = keys.includes(state.compareB)
+    ? state.compareB
+    : keys.find((id) => id === state.dataset + "-downloaded") ||
+      keys.find((id) => id !== a);
+  const [left, right, settingsA, settingsB] = await Promise.all([
+    api(resultUrl(a, "overview")),
+    api(resultUrl(b, "overview")),
+    api(resultUrl(a, "summary.json")),
+    api(resultUrl(b, "summary.json")),
+  ]);
+  if (token !== epoch) return;
+  const paired = left.ids.filter((root) => Object.hasOwn(right.counts, root));
+  if (!paired.includes(selected()) && paired.length)
+    state.selected[state.dataset] = paired[0];
+  const root = selected();
+  const [traceA, traceB] = await Promise.all(
+    [a, b].map((id) => api(resultUrl(id, "trace") + "?cell=" + root)),
+  );
+  if (token !== epoch) return;
+  const duration = Math.min(left.duration, right.duration);
+  state.time = Math.min(state.time, duration);
+  const identical =
+    JSON.stringify(left.stimulus) === JSON.stringify(right.stimulus);
+  const summaryRows = [
+    [a, left],
+    [b, right],
+  ]
+    .map(([id, x]) =>
+      panel(
+        esc(nameFor(id)),
+        `<div class="panel-body">
+    <div class="stats"><div><strong>${fmt(x.ids.length)}</strong><span>Recorded cells</span></div>
+    <div><strong>${fmt(Object.values(x.counts).reduce((sum, n) => sum + n, 0))}</strong><span>Soma spikes</span></div>
+    <div><strong>${x.duration}</strong><span>Duration · ms</span></div></div>
+    <p class="notice">${x.stimulus.amplitude_na ?? "—"} nA · ${x.stimulus.duration_ms ?? "—"} ms pulse · ${(x.stimulus.cells || [x.stimulus.cell_id]).length} targets</p>
+    <a class="btn small" href="${resultUrl(id, "summary.json")}" download>Run settings</a></div>`,
+      ),
+    )
+    .join("");
+  const latency = state.compareMetric === "latency";
+  const ranking = paired
+    .filter(
+      (id) =>
+        !latency ||
+        (Object.hasOwn(left.first, id) && Object.hasOwn(right.first, id)),
+    )
+    .map((id) => [
+      id,
+      latency
+        ? right.first[id] - left.first[id]
+        : right.counts[id] - left.counts[id],
+    ])
+    .sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]))
+    .slice(0, 9);
+  const comparableFields = [
+    ["Timestep (ms)", (x) => x.dt_ms],
+    [
+      "Contact weight (µS)",
+      (x) => x.conductance_us ?? x.synapse_parameters?.weight_us,
+    ],
+    ["Contacts", (x) => x.anatomical_contact_count ?? x.simulated_contacts],
+    ["Simulated cells", (x) => x.neurons ?? x.simulated_cells],
+    ["Threads", (x) => x.threads],
+  ];
+  const differences = comparableFields.filter(
+    ([, get]) => get(settingsA) !== get(settingsB),
+  );
+  page.innerHTML =
+    header("Compare", `${data().name} · ${fmt(paired.length)} matched cells`) +
+    `<div class="stack">${panel("Select recordings", `<div class="panel-body filters">${selectResult("compare-a", "Run A", choices, a)}${selectResult("compare-b", "Run B", choices, b)}</div>`)}
+    <div class="compare-grid">${summaryRows}</div>
+    ${
+      differences.length
+        ? panel(
+            "Run setting differences",
+            `<div class="table-wrap"><table><thead><tr><th>Setting</th><th>Run A</th><th>Run B</th></tr></thead>
+    <tbody>${differences.map(([label, get]) => `<tr><td>${label}</td><td>${esc(get(settingsA) ?? "—")}</td><td>${esc(get(settingsB) ?? "—")}</td></tr>`).join("")}</tbody></table></div>`,
+          )
+        : ""
+    }
+    <div class="layout">
+    <div class="stack">${panel(
+      "Aligned soma voltage",
+      `<div class="panel-body"><div class="mono">${root}</div>
+      <p class="notice ${identical ? "" : "warning"}">${identical ? "Stimulus settings match." : "Stimulus settings differ."} Shared window 0–${duration} ms.</p></div>
+      <canvas id="compare-trace" class="chart" aria-label="Comparison voltage traces"></canvas>
+      <div class="transport"><input id="shared-time" type="range" aria-label="Shared time cursor" min="0" max="${duration}" step=".1" value="${state.time}"><span id="compare-time" class="mono time"></span></div>`,
+      '<div class="key"><span style="--key:#61e4c3">Run A</span><span style="--key:#c3a4ff">Run B</span></div>',
+    )}</div>
+    ${panel(
+      "Rank matched cells",
+      `<div class="panel-body"><select id="compare-metric" aria-label="Comparison metric">${options(
+        [
+          ["spikes", "Spike count change"],
+          ["latency", "First-spike latency change"],
+        ],
+        latency ? "latency" : "spikes",
+      )}</select>
+      <p class="notice">${latency ? "First-spike time difference in ms for cells that fired in both runs." : "Difference B − A across each run’s full duration."}</p>
+      ${ranking.map(([id, delta]) => `<button class="partner" data-select="${id}"><span class="mono">${id}</span><span class="count">${delta > 0 ? "+" : ""}${latency ? delta.toFixed(2) : delta}</span></button>`).join("") || '<p class="notice">No matched cells for this metric.</p>'}</div>`,
+    )}</div></div>`;
+  const redraw = () => {
+    paintTrace($("#compare-trace"), [traceA, traceB], duration, state.time);
+    $("#compare-time").textContent = state.time.toFixed(1) + " ms";
+  };
+  $("#shared-time").oninput = (e) => {
+    state.time = Number(e.target.value);
+    redraw();
+  };
+  $("#compare-metric").onchange = (e) => {
+    state.compareMetric = e.target.value;
+    render();
+  };
+  $("#compare-a").onchange = (e) => {
+    state.compareA = e.target.value;
+    render();
+  };
+  $("#compare-b").onchange = (e) => {
+    state.compareB = e.target.value;
+    render();
+  };
+  hookSelects();
+  redraw();
+}
+async function render() {
+  const token = ++epoch;
+  stopReplay();
+  clearTimeout(pollTimer);
+  if (viewCanvas?.isConnected)
+    viewCanvas.dispatchEvent(new Event("studio-dispose"));
+  try {
+    await loadDataset();
+    if (token !== epoch) return;
+    const views = { explore, experiment, runs, replay, compare };
+    const part = location.hash.slice(1);
+    const current = Object.hasOwn(views, part) ? part : "explore";
+    state.view = current;
+    if (current === "explore") {
+      state.frame = null;
+      state.geometry = null;
+    }
+    const label = current[0].toUpperCase() + current.slice(1);
+    $("#location").textContent = label;
+    document.title = label + " · NeuronSim Studio";
+    document.querySelectorAll("[data-view]").forEach((link) => {
+      const active = link.dataset.view === current;
+      link.classList.toggle("active", active);
+      if (active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    });
+    await views[current](token);
+  } catch (error) {
+    if (token === epoch)
+      page.innerHTML = panel(
+        "Workspace unavailable",
+        `<div class="empty">${esc(error.message)}</div>`,
+      );
+  }
+}
+(async () => {
+  try {
+    state.catalog = await api("/api/catalog");
+    if (!state.catalog.datasets.some((d) => d.id === state.dataset))
+      state.dataset = state.catalog.datasets[0].id;
+    $("#dataset").innerHTML = options(
+      state.catalog.datasets.map((d) => [d.id, d.name]),
+      state.dataset,
+    );
+    $("#service-name").textContent =
+      state.catalog.scheduler === "slurm" ? "Genoa compute" : "Local compute";
+    $("#service-detail").textContent =
+      state.catalog.scheduler === "slurm"
+        ? "Slurm connected"
+        : "Development queue";
+    $("#dataset").onchange = () => {
+      state.dataset = $("#dataset").value;
+      state.detail = null;
+      state.mode = "cell";
+      state.search = "";
+      state.kind = "";
+      state.zoom = 1;
+      state.time = 0;
+      render();
+    };
+    window.addEventListener("hashchange", render);
+    window.addEventListener("resize", () => {
+      if (["replay", "compare"].includes(state.view)) render();
+    });
+    await render();
+  } catch (error) {
+    page.innerHTML = panel(
+      "Workspace unavailable",
+      `<div class="empty">${esc(error.message)}</div>`,
+    );
+  }
+})();

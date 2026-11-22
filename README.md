@@ -1,6 +1,6 @@
 # NeuronSim Studio
 
-NeuronSim Studio is a web workspace for exploring reconstructed neurons and running reproducible simulations. It uses the separate NeuronSim project as its simulation engine. This repository starts with the Slurm installer, batch script, and job control commands. The browser workflow below is the product design.
+NeuronSim Studio is a web workspace for exploring reconstructed neurons and running reproducible simulations. It uses the separate NeuronSim project as its simulation engine. The repository contains the browser workspace, the experiment API, and Slurm tooling for development on Genoa.
 
 ## Studio workflow
 
@@ -10,7 +10,7 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
 - **Replay** synchronizes 3D morphology, spike rasters, and recorded voltage traces on one time cursor. Click a spike to jump to its cell and time.
 - **Compare** aligns saved recordings and shows the settings that differ. Rank cells by connectivity, response latency, spike count, or changes between runs.
 
-The first deployment target is Genoa, followed by one cloud HPC node. A Python backend submits jobs to Slurm and serves recorded results to a TypeScript web client with a WebGL viewer. Each run records its dataset revision, exact cell IDs, model and mechanism versions, stimulus, solver settings, and recording coverage. The first browser workflow will reproduce the verified layer 2/3 and Minnie recipes.
+The first deployment target is Genoa, followed by one cloud HPC node. A Python backend submits jobs to Slurm and serves recorded results to a browser client with a rotatable canvas-based morphology viewer. Each run records its dataset revision, exact cell IDs, model and mechanism versions, stimulus, solver settings, and recording coverage. Reference recipes and their recordings are available in the browser alongside new experiments.
 
 ## Slurm tools
 
@@ -18,3 +18,17 @@ The first deployment target is Genoa, followed by one cloud HPC node. A Python b
 - [Batch script](tools/slurm/neuronsim.sbatch) runs threaded or MPI simulations and publishes completed recordings.
 - [Job controls](tools/slurm/jobs.py) submit, inspect, read logs, and cancel a job. They take a separate engine checkout through `--repo` or use a sibling `NeuronSim` checkout.
 - [Provisioning, smoke tests, and Web UI contract](docs/SLURM.md) cover deployment and how the backend uses these tools.
+
+## Run the Studio
+
+Use the Python environment from a NeuronSim checkout with NumPy and NEURON installed:
+
+```bash
+../NeuronSim/.venv/bin/python -m studio.server --port 8767
+```
+
+Open `http://127.0.0.1:8767`. With the original local checkout layout, Studio discovers the two datasets and four saved references automatically. Local jobs run one at a time. To use Slurm or change file paths, set `NEURONSIM_STUDIO_CONFIG` to a JSON configuration file based on [the example](docs/studio.example.json). Start the server on the Slurm node and reach it through an SSH loopback tunnel.
+
+The current browser workflow supports the Minnie column and L2/3 archive with the published and downloaded profiles. It records population soma voltage and spikes. Minnie also supports selected branch-voltage probes. The Web UI submits single-process threaded jobs; the Slurm CLI still supports pre-sharded MPI Minnie runs. The current server binds to loopback for development and assumes a trusted local user.
+
+The downloaded model uses the existing `rerun.py` adapter alongside its compiled mechanism library and `cell_no_field.py`. Configure that path on each host. For a published-only workspace, leave `custom_launcher` unset.

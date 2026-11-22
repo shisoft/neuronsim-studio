@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0d1421" />
+    <title>NeuronSim Studio</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a class="brand" href="#explore"
+        ><span class="mark" aria-hidden="true">⌘</span
+        ><span>NeuronSim <b>Studio</b></span></a
+      >
+      <nav aria-label="Workspace">
+        <a href="#explore" data-view="explore"><i>◎</i> Explore</a>
+        <a href="#experiment" data-view="experiment"><i>⊕</i> Experiment</a>
+        <a href="#runs" data-view="runs"><i>▤</i> Runs</a>
+        <a href="#replay" data-view="replay"><i>▷</i> Replay</a>
+        <a href="#compare" data-view="compare"><i>◫</i> Compare</a>
+      </nav>
+      <div class="service">
+        <span id="service-dot"></span>
+        <div>
+          <strong id="service-name">Workspace</strong
+          ><small id="service-detail">Connecting…</small>
+        </div>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div>
+          <span class="top-label">Workspace</span
+          ><span class="separator">/</span><span id="location">Explore</span>
+        </div>
+        <label class="dataset-picker"
+          ><span>Dataset</span
+          ><select id="dataset" aria-label="Active dataset"></select
+        ></label>
+      </header>
+      <main id="page" aria-live="off">
+        <div class="empty" role="status">Loading workspace…</div>
+      </main>
+    </div>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

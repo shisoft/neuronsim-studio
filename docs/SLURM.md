@@ -48,3 +48,17 @@ The backend owns the job credentials and maps each authenticated user's Studio r
 The Genoa setup uses Slurm controller state with one-day retention. Configure accounting for longer scheduler history on the cloud node, or retain job outcomes in the Studio database. Slurm's job-completion log is available to the host administrator.
 
 See the scheduler references for [sbatch](https://slurm.schedmd.com/sbatch.html), [squeue](https://slurm.schedmd.com/squeue.html), [sacct](https://slurm.schedmd.com/sacct.html), and [scancel](https://slurm.schedmd.com/scancel.html).
+
+## Start the Studio on a Slurm node
+
+Create a host configuration from [the example](studio.example.json). Paths refer to the compute host. The engine checkout and its Python environment must be readable inside each allocation. The Studio directory and the run directory must also be visible there. Launch the server using the engine's Python:
+
+```bash
+NEURONSIM_STUDIO_CONFIG=/path/to/host.json /path/to/NeuronSim/.venv/bin/python -m studio.server --port 8770
+```
+
+From the workstation, open a loopback tunnel and visit `http://127.0.0.1:8768`:
+
+```bash
+ssh -N -L 8768:127.0.0.1:8770 Shisoft-Genoa
+```
