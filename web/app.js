@@ -18,7 +18,7 @@ const state = {
   drafts: {},
   runList: [],
   view: "",
-  mode: "cell",
+  modes: { explore: "network", replay: "cell" },
   search: "",
   kind: "",
   order: "default",
@@ -151,16 +151,19 @@ function fillDatasetPicker() {
 const nameFor = (id) => runsFor().find((r) => r.id === id)?.title || id;
 
 async function loadDataset() {
-  if (!data()) {
-    const payload = await api("/api/datasets/" + state.dataset);
+  const key = state.dataset;
+  if (!state.datasets[key]) {
+    const payload = await api("/api/datasets/" + key);
     payload.index = Object.fromEntries(payload.cells.map((c) => [c.id, c]));
-    state.datasets[payload.id] = payload;
+    state.datasets[key] = payload;
   }
-  if (!data().index[selected()])
-    state.selected[state.dataset] =
-      state.dataset === "minnie" && data().index[familiar[0]]
+  const dataset = state.datasets[key];
+  if (!Object.hasOwn(dataset.index, state.selected[key])) {
+    state.selected[key] =
+      key === "minnie" && dataset.index[familiar[0]]
         ? familiar[0]
-        : data().cells.find((c) => c.eligible)?.id;
+        : dataset.cells.find((cell) => cell.eligible)?.id;
+  }
 }
 async function choose(root) {
   if (!data().index[root]) return;
@@ -235,6 +238,8 @@ function makeTransform(points) {
     span: Math.max(1, ...max.map((v, i) => v - min[i])),
   };
 }
+const viewMode = () => state.modes[state.view];
+
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
   const size = canvasSize(viewCanvas);
@@ -257,7 +262,7 @@ function drawMorph() {
     ];
   };
   renderedSomas = [];
-  if (state.mode === "network") {
+  if (viewMode() === "network") {
     for (const item of data().cells) {
       const [x, y] = project(item.position);
       renderedSomas.push([x, y, item.id]);
@@ -360,7 +365,7 @@ function attachMorph() {
     once: true,
   });
   transform = makeTransform(
-    state.mode === "network"
+    viewMode() === "network"
       ? data().cells.map((c) => c.position)
       : state.detail?.points || [[0, 0, 0]],
   );
@@ -383,7 +388,7 @@ function attachMorph() {
     drawMorph();
   };
   capture.onpointerup = handle(async (e) => {
-    if (drag?.shift < 5 && state.mode === "network") {
+    if (drag?.shift < 5 && viewMode() === "network") {
       const box = capture.getBoundingClientRect();
       let best = 9,
         root;
@@ -434,23 +439,23 @@ function attachMorph() {
 }
 function viz(replay = false) {
   const style =
-    state.mode === "network" ? "Soma map" : "Reconstructed skeleton";
+    viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
   return panel(
     "Morphology",
     `<div class="viz"><canvas id="morph" tabindex="0" aria-label="Rotatable neuron morphology"></canvas><span class="viz-badge">${style}</span></div>
-    <div class="viz-footer"><span>${state.mode === "network" ? "Select a soma · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
+    <div class="viz-footer"><span>${viewMode() === "network" ? "Select a soma · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
     <div class="key">${
       replay
         ? '<span class="voltage-range">−85 <i></i> +30 mV</span>'
         : '<span style="--key:#ffe6ae">Soma</span><span style="--key:#b294ff">Axon</span><span style="--key:#63eace">Basal</span><span style="--key:#78cdff">Apical</span>'
     }</div></div>`,
-    `<div class="row">${button(state.mode === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
+    `<div class="row">${button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
   );
 }
 function hookViz() {
   attachMorph();
   $("#mode").onclick = () => {
-    state.mode = state.mode === "cell" ? "network" : "cell";
+    state.modes[state.view] = viewMode() === "cell" ? "network" : "cell";
     state.zoom = 1;
     render();
   };
@@ -1543,7 +1548,6 @@ async function render() {
     $("#dataset").onchange = () => {
       state.dataset = $("#dataset").value;
       state.detail = null;
-      state.mode = "cell";
       state.search = "";
       state.kind = "";
       state.zoom = 1;
