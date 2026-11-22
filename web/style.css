@@ -985,3 +985,18 @@ input[type="range"] {
   padding: 4px 6px;
   resize: vertical;
 }
+.field-grid .wide-field {
+  grid-column: 1 / -1;
+}
+.field-grid .wide-field .notice {
+  font-size: 12px;
+  margin: 0;
+}
+.job-name,
+.review-job-name {
+  overflow-wrap: anywhere;
+}
+.review-job-name {
+  font-weight: 650;
+  font-size: 14px;
+}

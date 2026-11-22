@@ -134,7 +134,7 @@ const runsFor = () => [
     .map((r) => ({
       id: r.id,
       model: r.experiment.model,
-      title: `Experiment · ${r.id.slice(0, 8)}`,
+      title: `${r.experiment.name || "Experiment"} · ${r.id.slice(0, 8)}`,
     })),
   ...state.catalog.references
     .filter((r) => r.dataset === state.dataset)
@@ -210,7 +210,8 @@ function defaultDraft() {
     pulse: minnie ? 10 : 1,
     amplitude: minnie ? 0.5 : 1,
     weight: 0.01,
-    threads: Math.min(4, state.catalog.max_threads),
+    threads: state.catalog.max_threads,
+    name: "",
   };
 }
 function draft() {
@@ -930,6 +931,10 @@ function experimentCellPicker(spec, l23) {
 function numberField(name, label, value, min, max, step) {
   return `<label>${label}<input id="f-${name}" type="number" required value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
 }
+function defaultJobName(spec) {
+  const suffix = Number.isFinite(spec.duration) ? ` · ${spec.duration} ms` : "";
+  return data().name.slice(0, 80 - suffix.length) + suffix;
+}
 async function experiment(token) {
   const inventory = usableModels();
   if (archivedDataset() || !inventory.length) {
@@ -961,6 +966,8 @@ async function experiment(token) {
     ${panel(
       "Model and protocol",
       `<div class="panel-body field-grid">
+      <label class="wide-field">Job name<input id="f-name" type="text" maxlength="80" value="${esc(spec.name)}"
+        placeholder="${esc(defaultJobName(spec))}"><small class="notice">Leave blank to use the dataset name and simulation duration.</small></label>
       <label>Channel model<select id="f-model">${options(
         inventory.map((m) => [m.id, m.name]),
         spec.model,
@@ -985,7 +992,7 @@ async function experiment(token) {
     </div><div class="stack">${panel(
       "Launch review",
       `<div class="panel-body">
-    <div id="preview"></div><p class="notice" id="selection-summary"></p><p class="notice" id="cut"></p><p class="error" id="form-error" hidden></p>
+    <div class="review-job-name" id="review-job-name"></div><div id="preview"></div><p class="notice" id="selection-summary"></p><p class="notice" id="cut"></p><p class="error" id="form-error" hidden></p>
     <details class="review-cells" id="review-cells"><summary>Selected cell IDs</summary><div id="review-ids"></div></details>
     <div class="actions" style="margin-top:13px">${button("Start simulation", 'type="submit" id="launch"', "primary")}</div>
     </div>`,
@@ -996,6 +1003,7 @@ async function experiment(token) {
     )}</div></form>`;
   $("#open-runs").onclick = () => route("runs");
   const fields = [
+    "name",
     "model",
     "duration",
     "amplitude",
@@ -1023,6 +1031,9 @@ async function experiment(token) {
     if (token !== epoch) return;
     const request = ++estimateRequest;
     $("#launch").disabled = true;
+    $("#f-name").placeholder = defaultJobName(spec);
+    $("#review-job-name").textContent =
+      spec.name?.trim() || defaultJobName(spec);
     $("#selection-summary").textContent = picker.summary();
     showIds();
     $("#cut").textContent = "";
@@ -1056,7 +1067,9 @@ async function experiment(token) {
     (field) =>
       ($("#f-" + field).oninput = (e) => {
         spec[field] =
-          field === "model" ? e.target.value : e.target.valueAsNumber;
+          field === "model" || field === "name"
+            ? e.target.value
+            : e.target.valueAsNumber;
         refresh();
       }),
   );
@@ -1159,8 +1172,8 @@ function runRows(list) {
       .map(
         (
           run,
-        ) => `<div class="job"><div><strong>${esc(run.model_name || modelLabel(run.experiment.model))}</strong>
-    <small>${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}</small></div>
+        ) => `<div class="job"><div><strong class="job-name">${esc(run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
+    <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}</small></div>
     ${statePill(run)}<div class="actions">${button("Logs", `data-logs="${run.id}"`, "small")}
     ${button("Duplicate", `data-duplicate="${run.id}"`, "small")}
     ${

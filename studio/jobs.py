@@ -70,14 +70,24 @@ class Jobs:
         duration = bounded(spec.get("duration"), 1, 1000, "Duration")
         if abs(round(duration * 10) - duration * 10) > 1e-9:
             raise ValueError("Duration must align with the 0.1 ms recording grid")
-        threads = bounded(spec.get("threads", 4), 1, self.settings.get("max_threads", 16), "Threads")
+        max_threads = self.settings.get("max_threads", 16)
+        threads = bounded(spec.get("threads", max_threads), 1, max_threads, "Threads")
         if int(threads) != threads:
             raise ValueError("Threads must be a whole number")
         onset = bounded(spec.get("onset", 0), 0, duration, "Stimulus onset") if data.minnie else 0
         pulse = bounded(spec.get("pulse", 1), 0.025, duration, "Pulse duration") if data.minnie else 1
         if onset + pulse > duration + 1e-9:
             raise ValueError("The stimulus pulse extends past the simulation")
-        return {"dataset": key, "model": model, **groups, "duration": duration,
+        name = spec.get("name", "")
+        if not isinstance(name, str):
+            raise ValueError("Job name must be text")
+        name = name.strip()
+        if len(name) > 80 or (name and not name.isprintable()):
+            raise ValueError("Job name must be printable and at most 80 characters")
+        if not name:
+            suffix = f" · {duration:g} ms"
+            name = data.name[:80 - len(suffix)] + suffix
+        return {"dataset": key, "model": model, "name": name, **groups, "duration": duration,
                 "onset": onset, "pulse": pulse, "threads": int(threads),
                 "amplitude": bounded(spec.get("amplitude"), -5, 5, "Current"),
                 "weight": bounded(spec.get("weight"), 0, 1, "Synaptic conductance")}
@@ -125,7 +135,9 @@ class Jobs:
             try:
                 self.adapter("submit", base, "--repo", str(engine), "--runner", "studio",
                              "--partition", self.settings.get("partition", "neuronsim"),
-                             "--cpus", str(spec["threads"]), "--memory", self.settings.get("memory", "12G"),
+                             "--cpus", str(spec["threads"]), "--job-name", spec["name"],
+                             *(["--one-thread-per-core"] if self.settings.get("physical_cores_only") else []),
+                             "--memory", self.settings.get("memory", "12G"),
                              "--time", self.settings.get("time", "00:30:00"), "--",
                              str(ROOT / "studio/engine.py"), str(base / "manifest.json"))
             except RuntimeError as error:

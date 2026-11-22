@@ -15,7 +15,8 @@
   "partition": "neuronsim",
   "memory": "16G",
   "time": "00:30:00",
-  "max_threads": 32,
+  "max_threads": 96,
+  "physical_cores_only": true,
   "state": "/absolute/path/to/private/studio-runs",
   "dataset_roots": [
     "/absolute/path/to/prepared-dataset-intake"

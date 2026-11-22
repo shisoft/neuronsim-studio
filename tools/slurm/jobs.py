@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 
 DEFAULT_ENGINE = Path(__file__).resolve().parents[3] / "NeuronSim"
 BATCH = Path(__file__).with_name("neuronsim.sbatch").resolve()
@@ -59,7 +60,9 @@ def submit(options, runner_args):
     if "%" in str(run):
         raise ValueError("Attempt paths cannot contain Slurm filename format markers (%)")
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
-    attempt_name = "neuronsim-" + hashlib.sha256(str(run).encode()).hexdigest()[:16]
+    label = unicodedata.normalize("NFKD", options.job_name).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", label).strip("-")[:46] or "neuronsim"
+    attempt_name = slug + "-" + hashlib.sha256(str(run).encode()).hexdigest()[:16]
     command = [
         "sbatch", "--parsable", "--nodes=1", f"--ntasks={options.tasks}",
         f"--cpus-per-task={options.cpus}", f"--mem={options.memory}",
@@ -67,6 +70,8 @@ def submit(options, runner_args):
         f"--job-name={attempt_name}", f"--partition={options.partition}",
         f"--chdir={run}", f"--output={run / 'slurm.out'}", f"--error={run / 'slurm.err'}",
     ]
+    if options.one_thread_per_core:
+        command.append("--threads-per-core=1")
     if options.account:
         command.append(f"--account={options.account}")
     command += [
@@ -131,6 +136,8 @@ def main():
     launch.add_argument("--partition", default="neuronsim")
     launch.add_argument("--account")
     launch.add_argument("--cpus", type=int, default=4)
+    launch.add_argument("--job-name", default="neuronsim", help="Label for the Slurm allocation")
+    launch.add_argument("--one-thread-per-core", action="store_true", help="Allocate one hardware thread per physical core")
     launch.add_argument("--tasks", type=int, default=1)
     launch.add_argument("--memory", default="4G")
     launch.add_argument("--time", default="01:00:00")

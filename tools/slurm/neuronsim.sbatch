@@ -17,6 +17,10 @@ export SLURM_EXPORT_ENV=ALL
 work="$run/.work"
 mkdir "$work"
 threads=${SLURM_CPUS_PER_TASK:?missing Slurm CPU allocation}
+cpu_bind=cores
+if [[ "${SLURM_THREADS_PER_CORE:-}" == 1 ]]; then
+    cpu_bind=threads
+fi
 
 case "$runner" in
     minnie) command=("$python" -u -m neuronsim) ;;
@@ -28,13 +32,13 @@ esac
 echo "NeuronSim started as Slurm job $SLURM_JOB_ID"
 if [[ -n "$shards" ]]; then
     echo "Running MPI integration"
-    srun --mpi="$mpi_plugin" --cpu-bind=cores "${command[@]}" "$@" \
+    srun --mpi="$mpi_plugin" --cpu-bind="$cpu_bind" "${command[@]}" "$@" \
         --output "$work/ranks" --threads "$threads" --mpi-shards "$shards"
     echo "Merging rank outputs"
     srun --ntasks=1 --cpus-per-task="$threads" "$python" -u -m neuronsim.merge_mpi \
         --run "$work/ranks" --output "$work/results"
 else
-    srun --ntasks=1 --cpu-bind=cores "${command[@]}" "$@" \
+    srun --ntasks=1 --cpu-bind="$cpu_bind" "${command[@]}" "$@" \
         --output "$work/results" --threads "$threads"
 fi
 
