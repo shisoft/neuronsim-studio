@@ -57,6 +57,12 @@ const header = (title, caption, right = "") =>
 const panel = (title, body, right = "") =>
   `<section class="panel"><div class="panel-title"><h2>${title}</h2>${right}</div>${body}</section>`;
 const colors = { 1: "#ffe6ae", 2: "#b294ff", 3: "#63eace", 4: "#78cdff" };
+const somaColors = {
+  E: "#66cfcf",
+  I: "#b294ff",
+  unknown: "#8297b6",
+  unrecorded: "#40516a",
+};
 const data = () => state.datasets[state.dataset];
 const selected = () => state.selected[state.dataset];
 const currentCell = () => data()?.index[selected()];
@@ -268,13 +274,11 @@ function drawMorph() {
       renderedSomas.push([x, y, item.id]);
       const idx = state.voltageIndex?.[item.id];
       ctx.fillStyle =
-        state.frame && idx !== undefined
-          ? voltageColor(state.frame.soma[idx])
-          : (state.view === "replay" || state.view === "compare") && state.frame
-            ? "#40516a"
-            : item.ei === "I"
-              ? "#b294ff"
-              : "#66cfcf";
+        state.view === "replay"
+          ? state.frame && idx !== undefined
+            ? voltageColor(state.frame.soma[idx])
+            : somaColors.unrecorded
+          : somaColors[item.ei] || somaColors.unknown;
       ctx.globalAlpha = item.id === selected() ? 1 : 0.76;
       ctx.beginPath();
       ctx.arc(x, y, item.id === selected() ? 4 : 2, 0, 7);
@@ -331,7 +335,7 @@ function drawMorph() {
       ctx.shadowColor = "#8efddd";
       ctx.fillStyle = state.frame
         ? voltageColor(state.frame.soma[cellIndex])
-        : "#fff0bb";
+        : colors[1];
       ctx.beginPath();
       ctx.arc(x, y, 4.5, 0, 7);
       ctx.fill();
@@ -437,6 +441,46 @@ function attachMorph() {
   };
   drawMorph();
 }
+function viewLegend(replay) {
+  const dot = (label, color) => `<span style="--key:${color}">${label}</span>`;
+  const range = (label) =>
+    `<span class="voltage-range">${label} −85 <i aria-hidden="true"></i> +30 mV</span>`;
+  if (viewMode() === "network") {
+    const selectedSoma = '<span class="legend-selected">Selected soma</span>';
+    if (replay) {
+      const hasUnrecorded = data().cells.some(
+        (cell) => !Object.hasOwn(state.voltageIndex, cell.id),
+      );
+      return (
+        range("Soma voltage") +
+        (hasUnrecorded ? dot("Unrecorded", somaColors.unrecorded) : "") +
+        selectedSoma
+      );
+    }
+    const classes = new Set(data().cells.map((cell) => cell.ei || "unknown"));
+    return (
+      [
+        ["E", "Excitatory"],
+        ["I", "Inhibitory"],
+        ["unknown", "E/I unknown"],
+      ]
+        .filter(([key]) => classes.has(key))
+        .map(([key, name]) => dot(name, somaColors[key]))
+        .join("") + selectedSoma
+    );
+  }
+  if (replay && state.geometry?.length) return range("Membrane voltage");
+  const soma =
+    replay && Object.hasOwn(state.voltageIndex, selected())
+      ? range("Soma voltage")
+      : dot("Soma", replay ? voltageColor(undefined) : colors[1]);
+  return (
+    soma +
+    dot("Axon", colors[2]) +
+    dot("Basal", colors[3]) +
+    dot("Apical", colors[4])
+  );
+}
 function viz(replay = false) {
   const style =
     viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
@@ -444,11 +488,7 @@ function viz(replay = false) {
     "Morphology",
     `<div class="viz"><canvas id="morph" tabindex="0" aria-label="Rotatable neuron morphology"></canvas><span class="viz-badge">${style}</span></div>
     <div class="viz-footer"><span>${viewMode() === "network" ? "Select a soma · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
-    <div class="key">${
-      replay
-        ? '<span class="voltage-range">−85 <i></i> +30 mV</span>'
-        : '<span style="--key:#ffe6ae">Soma</span><span style="--key:#b294ff">Axon</span><span style="--key:#63eace">Basal</span><span style="--key:#78cdff">Apical</span>'
-    }</div></div>`,
+    <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div></div>`,
     `<div class="row">${button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
   );
 }

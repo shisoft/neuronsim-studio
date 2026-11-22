@@ -441,6 +441,10 @@ main {
   background: var(--key);
   border-radius: 50%;
 }
+.key .legend-selected::before {
+  background: transparent;
+  border: 1px solid #fff;
+}
 .filters {
   display: flex;
   gap: 8px;
@@ -760,7 +764,14 @@ input[type="range"] {
   width: 66px;
   height: 5px;
   border-radius: 4px;
-  background: linear-gradient(90deg, #5359ef, #3df3e7, #f69047);
+  background: linear-gradient(
+    90deg,
+    hsl(236 86% 52%),
+    hsl(185 86% 55%),
+    hsl(134 86% 57%),
+    hsl(83 86% 60%),
+    hsl(32 86% 62%)
+  );
 }
 .catalog-tabs {
   margin-bottom: 14px;
