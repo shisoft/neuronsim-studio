@@ -1153,97 +1153,202 @@ function statePill(s) {
 async function listRuns() {
   state.runList = await api("/api/runs");
 }
+function runRows(list) {
+  return (
+    list
+      .map(
+        (
+          run,
+        ) => `<div class="job"><div><strong>${esc(run.model_name || modelLabel(run.experiment.model))}</strong>
+    <small>${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}</small></div>
+    ${statePill(run)}<div class="actions">${button("Logs", `data-logs="${run.id}"`, "small")}
+    ${button("Duplicate", `data-duplicate="${run.id}"`, "small")}
+    ${
+      run.state === "COMPLETED"
+        ? button("Replay", `data-replay="${run.id}"`, "small")
+        : activeStates.has(run.state)
+          ? button("Cancel", `data-cancel="${run.id}"`, "small danger")
+          : ""
+    }</div></div>`,
+      )
+      .join("") ||
+    '<div class="empty">No experiments submitted for this dataset yet.</div>'
+  );
+}
+
+function connectJobLog() {
+  const output = $("#job-log");
+  const control = $("#follow-log");
+  let following = true;
+  let latest = "";
+  function updateButton() {
+    control.textContent = following ? "Pause follow" : "Follow latest";
+  }
+  function showLatest() {
+    if (output.textContent !== latest) output.textContent = latest;
+    output.scrollTop = output.scrollHeight;
+  }
+  control.onclick = () => {
+    following = !following;
+    updateButton();
+    if (following) showLatest();
+  };
+  output.onscroll = () => {
+    if (
+      following &&
+      output.scrollHeight - output.clientHeight - output.scrollTop > 12
+    ) {
+      following = false;
+      updateButton();
+    }
+  };
+  return (log) => {
+    latest = log || "Waiting for scheduler output…";
+    if (following && output.textContent !== latest) showLatest();
+  };
+}
+
 async function runs(token) {
   await listRuns();
   if (token !== epoch) return;
   const reference = state.catalog.references.filter(
-    (r) => r.dataset === state.dataset,
+    (run) => run.dataset === state.dataset,
   );
-  const list = state.runList.filter(
-    (r) => r.experiment.dataset === state.dataset,
-  );
-  const current = list.find((r) => r.id === state.activeJob);
+  const visible = () =>
+    state.runList.filter((run) => run.experiment.dataset === state.dataset);
+  let list = visible();
+  const current = list.find((run) => run.id === state.activeJob);
+  let rowMarkup = runRows(list);
   page.innerHTML =
     header(
       "Runs",
       `${data().name} · ${state.catalog.scheduler === "slurm" ? "Slurm scheduler" : "Local scheduler"}`,
       button("New experiment", 'id="new-run"', "primary"),
     ) +
-    `<div class="stack">${panel(
-      "Experiments",
-      list
-        .map(
-          (
-            r,
-          ) => `<div class="job"><div><strong>${esc(r.model_name || modelLabel(r.experiment.model))}</strong>
-       <small>${r.id.slice(0, 8)} · ${r.experiment.simulate.length} cells · ${r.experiment.duration} ms${r.job_id ? ` · Slurm #${esc(r.job_id)}` : ""}</small></div>
-       ${statePill(r)}<div class="actions">${button("Logs", `data-logs="${r.id}"`, "small")}${button("Duplicate", `data-duplicate="${r.id}"`, "small")}
-       ${r.state === "COMPLETED" ? button("Replay", `data-replay="${r.id}"`, "small") : activeStates.has(r.state) ? button("Cancel", `data-cancel="${r.id}"`, "small danger") : ""}</div></div>`,
-        )
-        .join("") ||
-        '<div class="empty">No experiments submitted for this dataset yet.</div>',
-    )}
+    `<div class="stack">${panel("Experiments", `<div id="run-rows">${rowMarkup}</div>`)}
     ${
       current
         ? panel(
             `Job log · ${current.job_id ? "Slurm #" + esc(current.job_id) : current.id.slice(0, 8)}`,
-            `<div class="panel-body"><div id="job-progress" class="notice">${esc(current.detail || current.state)}</div><pre class="log" id="job-log">Loading log…</pre></div>`,
+            `<div class="panel-body"><div id="job-progress" class="notice" role="status">${esc(current.detail || current.state)}</div>
+      <pre class="log" id="job-log" tabindex="0" aria-label="Job log output">Loading log…</pre></div>`,
+            button(
+              "Pause follow",
+              'id="follow-log" aria-controls="job-log"',
+              "small",
+            ),
           )
         : ""
     }
-    ${panel("Saved reference runs", `<div class="panel-body references">${reference.map((r) => button(esc(nameFor(r.id)), `data-replay="${r.id}"`)).join("") || '<span class="muted">No saved reference runs on this host.</span>'}</div>`)}</div>`;
+    ${panel(
+      "Saved reference runs",
+      `<div id="reference-runs" class="panel-body references">${
+        reference
+          .map((run) => button(esc(nameFor(run.id)), `data-replay="${run.id}"`))
+          .join("") ||
+        '<span class="muted">No saved reference runs on this host.</span>'
+      }</div>`,
+    )}</div>`;
   $("#new-run").onclick = () => route("experiment");
-  page.querySelectorAll("[data-replay]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        state.replayId = b.dataset.replay;
-        state.time = 0;
-        route("replay");
-      }),
-  );
-  page.querySelectorAll("[data-logs]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        state.activeJob = b.dataset.logs;
-        render();
-      }),
-  );
-  page.querySelectorAll("[data-duplicate]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        state.drafts[state.dataset] = structuredClone(
-          list.find((r) => r.id === b.dataset.duplicate).experiment,
-        );
-        route("experiment");
-      }),
-  );
-  page.querySelectorAll("[data-cancel]").forEach(
-    (b) =>
-      (b.onclick = handle(async () => {
-        b.disabled = true;
-        try {
-          await api(resultUrl(b.dataset.cancel, "cancel"), {});
-          toast("Cancellation requested.");
-          await render();
-        } catch (error) {
-          b.disabled = false;
-          throw error;
-        }
-      })),
-  );
-  if (current) {
-    const info = await api(resultUrl(current.id, "logs"));
-    if (token !== epoch) return;
-    $("#job-log").textContent = info.log || "Waiting for scheduler output…";
+
+  function replayRun(id) {
+    state.replayId = id;
+    state.time = 0;
+    route("replay");
+  }
+  $("#reference-runs").onclick = (event) => {
+    const id = event.target.closest("[data-replay]")?.dataset.replay;
+    if (id) replayRun(id);
+  };
+
+  const rowContainer = $("#run-rows");
+  rowContainer.onclick = handle(async (event) => {
+    const control = event.target.closest("button");
+    if (!control) return;
+    const { replay, logs, duplicate, cancel } = control.dataset;
+    if (replay) {
+      replayRun(replay);
+    } else if (logs) {
+      if (state.activeJob !== logs) {
+        state.activeJob = logs;
+        await render();
+      }
+      $("#job-log")?.scrollIntoView({ block: "nearest" });
+    } else if (duplicate) {
+      const run = list.find((item) => item.id === duplicate);
+      state.drafts[state.dataset] = structuredClone(run.experiment);
+      route("experiment");
+    } else if (cancel) {
+      control.disabled = true;
+      try {
+        await api(resultUrl(cancel, "cancel"), {});
+        toast("Cancellation requested.");
+        await refreshRuns();
+      } finally {
+        control.disabled = false;
+      }
+    }
+  });
+
+  const showLog = current ? connectJobLog() : null;
+  let refreshVersion = 0;
+  async function refreshLog(version = refreshVersion) {
+    if (!current) return;
+    const job = list.find((run) => run.id === current.id) || current;
+    const info = await api(resultUrl(job.id, "logs"));
+    if (token !== epoch || version !== refreshVersion) return;
+    showLog(info.log);
     const phase = jobPhase(info.log);
-    if (current.state === "RUNNING" && phase) {
-      $("#job-progress").textContent = phase;
-    } else if (current.state === "COMPLETED") {
-      $("#job-progress").textContent = "Completed · Recordings ready";
+    const progress =
+      job.state === "COMPLETED"
+        ? "Completed · Recordings ready"
+        : job.state === "RUNNING" && phase
+          ? phase
+          : job.detail || job.state;
+    const status = $("#job-progress");
+    if (status.textContent !== progress) status.textContent = progress;
+  }
+
+  async function refreshRuns() {
+    const version = ++refreshVersion;
+    clearTimeout(pollTimer);
+    try {
+      const updatedRuns = await api("/api/runs");
+      if (token !== epoch || version !== refreshVersion) return;
+      state.runList = updatedRuns;
+      list = visible();
+      const updated = runRows(list);
+      if (updated !== rowMarkup) {
+        rowContainer.innerHTML = updated;
+        rowMarkup = updated;
+      }
+      await refreshLog(version);
+    } catch (error) {
+      if (token !== epoch || version !== refreshVersion) return;
+      if ($("#job-progress"))
+        $("#job-progress").textContent = "Unable to refresh logs. Retrying…";
+      else toast(error.message);
+      pollTimer = setTimeout(refreshRuns, 2600);
+      return;
+    }
+    if (version === refreshVersion) scheduleRefresh();
+  }
+
+  function scheduleRefresh() {
+    if (token === epoch && list.some((run) => activeStates.has(run.state))) {
+      pollTimer = setTimeout(refreshRuns, 2600);
     }
   }
-  if (token === epoch && list.some((r) => activeStates.has(r.state)))
-    pollTimer = setTimeout(() => render(), 2600);
+
+  try {
+    await refreshLog();
+  } catch (error) {
+    if (token !== epoch) return;
+    $("#job-progress").textContent = "Unable to refresh logs. Retrying…";
+    pollTimer = setTimeout(refreshRuns, 2600);
+    return;
+  }
+  scheduleRefresh();
 }
 function stopReplay() {
   clearInterval(replayTimer);
