@@ -85,6 +85,8 @@ let epoch = 0,
 let viewCanvas,
   transform,
   renderedSomas = [];
+let pendingSoma;
+const somaDoubleClickMs = 500;
 
 async function api(url, value) {
   const response = await fetch(
@@ -269,6 +271,7 @@ function drawMorph() {
   };
   renderedSomas = [];
   if (viewMode() === "network") {
+    const selectedRoot = pendingSoma?.root ?? selected();
     for (const item of data().cells) {
       const [x, y] = project(item.position);
       renderedSomas.push([x, y, item.id]);
@@ -279,11 +282,11 @@ function drawMorph() {
             ? voltageColor(state.frame.soma[idx])
             : somaColors.unrecorded
           : somaColors[item.ei] || somaColors.unknown;
-      ctx.globalAlpha = item.id === selected() ? 1 : 0.76;
+      ctx.globalAlpha = item.id === selectedRoot ? 1 : 0.76;
       ctx.beginPath();
-      ctx.arc(x, y, item.id === selected() ? 4 : 2, 0, 7);
+      ctx.arc(x, y, item.id === selectedRoot ? 4 : 2, 0, 7);
       ctx.fill();
-      if (item.id === selected()) {
+      if (item.id === selectedRoot) {
         ctx.strokeStyle = "#fff";
         ctx.lineWidth = 1.2;
         ctx.beginPath();
@@ -359,6 +362,36 @@ function drawMorph() {
   ctx.stroke();
   ctx.fillText(`${Number(unit.toPrecision(2))} µm`, x, y - 9);
 }
+function clearSomaPick() {
+  if (pendingSoma) clearTimeout(pendingSoma.timer);
+  pendingSoma = null;
+}
+
+async function pickSoma(root, time) {
+  const previous = pendingSoma;
+  clearSomaPick();
+  if (previous?.root === root && time - previous.time <= somaDoubleClickMs) {
+    state.modes[state.view] = "cell";
+    state.zoom = 1;
+    await choose(root);
+    return;
+  }
+  // Keep the canvas in place during the double-click window. Rendering the
+  // inspector immediately would replace it between the two pointer events.
+  pendingSoma = {
+    root,
+    time,
+    timer: setTimeout(
+      handle(async () => {
+        clearSomaPick();
+        await choose(root);
+      }),
+      somaDoubleClickMs,
+    ),
+  };
+  drawMorph();
+}
+
 function attachMorph() {
   viewCanvas = $("#morph");
   if (!viewCanvas) return;
@@ -392,20 +425,27 @@ function attachMorph() {
     drawMorph();
   };
   capture.onpointerup = handle(async (e) => {
-    if (drag?.shift < 5 && viewMode() === "network") {
-      const box = capture.getBoundingClientRect();
-      let best = 9,
-        root;
-      for (const [x, y, id] of renderedSomas) {
-        const d = Math.hypot(x - e.clientX + box.left, y - e.clientY + box.top);
-        if (d < best) {
-          best = d;
-          root = id;
-        }
-      }
-      if (root) await choose(root);
-    }
+    const wasClick = drag?.shift < 5;
     drag = null;
+    if (viewMode() !== "network" || !wasClick) return;
+    const box = capture.getBoundingClientRect();
+    let best = 9,
+      root;
+    for (const [x, y, id] of renderedSomas) {
+      const distance = Math.hypot(
+        x - e.clientX + box.left,
+        y - e.clientY + box.top,
+      );
+      if (distance < best) {
+        best = distance;
+        root = id;
+      }
+    }
+    if (root) await pickSoma(root, e.timeStamp);
+    else {
+      clearSomaPick();
+      drawMorph();
+    }
   });
   capture.onpointercancel = () => {
     drag = null;
@@ -487,7 +527,7 @@ function viz(replay = false) {
   return panel(
     "Morphology",
     `<div class="viz"><canvas id="morph" tabindex="0" aria-label="Rotatable neuron morphology"></canvas><span class="viz-badge">${style}</span></div>
-    <div class="viz-footer"><span>${viewMode() === "network" ? "Select a soma · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
+    <div class="viz-footer"><span>${viewMode() === "network" ? "Click to select · Double-click for skeleton · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
     <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div></div>`,
     `<div class="row">${button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
   );
@@ -1540,6 +1580,7 @@ async function catalog(token) {
 }
 async function render() {
   const token = ++epoch;
+  clearSomaPick();
   stopReplay();
   clearTimeout(pollTimer);
   if (viewCanvas?.isConnected)
