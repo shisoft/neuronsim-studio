@@ -596,7 +596,10 @@ function connectCellPanel() {
     $("#use-cell").onclick = () => {
       const spec = draft(),
         root = selected();
-      if (!spec.simulate.includes(root)) spec.simulate.push(root);
+      if (!spec.simulate.includes(root)) {
+        spec.simulate.push(root);
+        cellPickers.delete(spec);
+      }
       route("experiment");
       toast("Cell added to the simulation selection.");
     };
@@ -693,6 +696,236 @@ async function explore(token) {
     updateTable();
   };
 }
+const cellPickers = new WeakMap();
+
+function replaceSimulationCells(spec, roots) {
+  const members = new Set(roots);
+  spec.simulate = [...members];
+  spec.stimulate = spec.stimulate.filter((id) => members.has(id));
+  spec.branches = spec.branches.filter((id) => members.has(id));
+}
+
+function experimentCellPicker(spec, l23) {
+  const eligible = data().cells.filter((cell) => cell.eligible);
+  const ui = cellPickers.get(spec) || {
+    mode: spec.simulate.length === eligible.length ? "all" : "individual",
+    query: "",
+    type: "",
+    polarity: "",
+    limit: 40,
+    only: false,
+    applied: false,
+  };
+  cellPickers.set(spec, ui);
+  const modes = [
+    ["all", "All usable cells", `${fmt(eligible.length)} eligible cells`],
+    ["group", "Filtered group", "Select all cells matching a filter"],
+    ["individual", "Pick individually", "Choose cells from the list"],
+  ];
+  const types = [...new Set(eligible.map((cell) => cell.type))].sort();
+  const classes = new Set(eligible.map((cell) => cell.ei || "unknown"));
+  const polarity = [
+    ["E", "Excitatory"],
+    ["I", "Inhibitory"],
+    ["unknown", "E/I unknown"],
+  ].filter(([value]) => classes.has(value));
+  const matches = () =>
+    eligible.filter(
+      (cell) =>
+        (!ui.query || cell.id.includes(ui.query)) &&
+        (!ui.type || cell.type === ui.type) &&
+        (!ui.polarity || (cell.ei || "unknown") === ui.polarity),
+    );
+  const needsApply = () => ui.mode === "group" && !ui.applied;
+  const markup = `<div class="panel-body">
+    <fieldset class="cell-modes"><legend>Which cells should the simulation include?</legend>
+      <div class="mode-options">${modes
+        .map(
+          ([key, label, hint]) =>
+            `<label class="mode-option"><input type="radio" name="cell-mode" value="${key}" ${key === ui.mode ? "checked" : ""}>
+          <span><strong>${label}</strong><small>${hint}</small></span></label>`,
+        )
+        .join("")}</div>
+    </fieldset>
+    <div class="cell-filters">
+      <label>Root ID<input id="pick-cell" type="search" placeholder="Search by ID" value="${esc(ui.query)}"></label>
+      <label>Cell type<select id="pick-type">${options([["", "All types"], ...types.map((type) => [type, type])], ui.type)}</select></label>
+      <label>Polarity<select id="pick-polarity">${options([["", "Any polarity"], ...polarity], ui.polarity)}</select></label>
+    </div>
+    <div class="cell-actions">
+      <span id="match-count" class="muted" aria-live="polite"></span>
+      ${button("Use matching cells", 'type="button" id="apply-group"', "small")}
+      <label id="only-selected-label"><input type="checkbox" id="only-selected" ${ui.only ? "checked" : ""}> Show selected only</label>
+      ${button("Clear picks", 'type="button" id="clear-cells"', "small")}
+      ${button("Reset cell picks", 'type="button" id="reset-cells"', "small")}
+    </div>
+    <p id="selection-help" class="notice"></p>
+    <div class="selection table-wrap"><table class="cell-picker-table">
+      <thead><tr><th scope="col">Cell · root ID</th><th scope="col">Simulate</th>
+        <th scope="col">Stimulate</th>${l23 ? "" : '<th scope="col">Branch probe</th>'}</tr></thead>
+      <tbody id="selections"></tbody></table></div>
+    <div class="cell-actions cell-list-footer"><span id="showing-cells" class="muted"></span>
+      ${button("Show more", 'type="button" id="more-picks"', "small")}</div>
+    <p class="notice">Soma voltage and spikes are recorded for every simulated cell.
+      ${l23 ? "Select one stimulus target." : "Select up to eight cells for detailed branch voltage."}</p>
+    </div>`;
+
+  function attach(refresh) {
+    function display() {
+      const filtered = matches();
+      const simulated = new Set(spec.simulate);
+      const stimulated = new Set(spec.stimulate);
+      const probes = new Set(spec.branches);
+      const group = ui.mode === "group";
+      const individual = ui.mode === "individual";
+      const visible = filtered.filter(
+        (cell) => !individual || !ui.only || simulated.has(cell.id),
+      );
+      if (individual) {
+        visible.sort(
+          (a, b) => Number(simulated.has(b.id)) - Number(simulated.has(a.id)),
+        );
+      }
+      $("#match-count").textContent =
+        `${fmt(filtered.length)} of ${fmt(eligible.length)} usable cells match`;
+      $("#apply-group").hidden = !group;
+      $("#apply-group").disabled =
+        !filtered.length || !(ui.query || ui.type || ui.polarity) || ui.applied;
+      $("#apply-group").textContent = ui.applied
+        ? "Group applied"
+        : `Use ${fmt(filtered.length)} matching cells`;
+      $("#only-selected-label").hidden = !individual;
+      $("#clear-cells").hidden = !individual;
+      $("#clear-cells").disabled = !spec.simulate.length;
+      $("#selection-help").textContent = group
+        ? ui.applied
+          ? "These cells are in the simulation. Choose stimulus targets and branch probes from the list."
+          : "Filter by ID, type, or polarity, then apply the matching group."
+        : individual
+          ? "Check Simulate to include a cell, then choose any targets or probes from those cells."
+          : "Every usable cell is included. Filters help you find targets and probes.";
+      const checkbox = (cell, role, set, disabled) =>
+        `<input type="checkbox" data-group="${role}" data-root="${cell.id}"
+          aria-label="${role === "branches" ? "Record branches for" : role === "stimulate" ? "Stimulate" : "Simulate"} ${cell.id}"
+          ${set.has(cell.id) ? "checked" : ""} ${disabled ? "disabled" : ""}>`;
+      $("#selections").innerHTML =
+        visible
+          .slice(0, ui.limit)
+          .map(
+            (cell) =>
+              `<tr><td><span class="mono">${cell.id}</span><small>${esc(cell.type)}${cell.ei ? ` · ${cell.ei === "E" ? "Excitatory" : "Inhibitory"}` : ""}</small></td>
+          <td>${checkbox(cell, "simulate", simulated, !individual)}</td>
+          <td>${checkbox(cell, "stimulate", stimulated, !simulated.has(cell.id) || needsApply())}</td>
+          ${l23 ? "" : `<td>${checkbox(cell, "branches", probes, !simulated.has(cell.id) || needsApply() || (!probes.has(cell.id) && probes.size >= 8))}</td>`}</tr>`,
+          )
+          .join("") ||
+        `<tr><td colspan="${l23 ? 3 : 4}">No usable cells match the current filters.</td></tr>`;
+      $("#showing-cells").textContent =
+        `Showing ${fmt(Math.min(visible.length, ui.limit))} of ${fmt(visible.length)}`;
+      $("#more-picks").hidden = visible.length <= ui.limit;
+    }
+
+    page.querySelectorAll("[name=cell-mode]").forEach((radio) => {
+      radio.onchange = () => {
+        ui.mode = radio.value;
+        ui.limit = 40;
+        ui.applied = false;
+        if (ui.mode === "all")
+          replaceSimulationCells(
+            spec,
+            eligible.map((cell) => cell.id),
+          );
+        display();
+        refresh();
+      };
+    });
+    const filter = (key, input) => {
+      ui[key] = input.value.trim();
+      ui.limit = 40;
+      if (ui.mode === "group") ui.applied = false;
+      display();
+      if (ui.mode === "group") refresh();
+    };
+    $("#pick-cell").oninput = (event) => filter("query", event.target);
+    $("#pick-type").onchange = (event) => filter("type", event.target);
+    $("#pick-polarity").onchange = (event) => filter("polarity", event.target);
+    $("#only-selected").onchange = (event) => {
+      ui.only = event.target.checked;
+      ui.limit = 40;
+      display();
+    };
+    $("#apply-group").onclick = () => {
+      replaceSimulationCells(
+        spec,
+        matches().map((cell) => cell.id),
+      );
+      ui.applied = true;
+      display();
+      refresh();
+    };
+    $("#clear-cells").onclick = () => {
+      replaceSimulationCells(spec, []);
+      ui.only = false;
+      $("#only-selected").checked = false;
+      display();
+      refresh();
+    };
+    $("#reset-cells").onclick = () => {
+      const initial = defaultDraft();
+      for (const role of ["simulate", "stimulate", "branches"])
+        spec[role] = initial[role];
+      cellPickers.delete(spec);
+      render();
+    };
+    $("#more-picks").onclick = () => {
+      ui.limit += 40;
+      display();
+    };
+    $("#selections").onchange = (event) => {
+      const { group, root } = event.target.dataset;
+      const checked = event.target.checked;
+      const restoreFocus = document.activeElement === event.target;
+      if (group === "simulate") {
+        replaceSimulationCells(
+          spec,
+          checked
+            ? [...spec.simulate, root]
+            : spec.simulate.filter((id) => id !== root),
+        );
+      } else if (group === "stimulate" && l23 && checked) {
+        spec.stimulate = [root];
+      } else {
+        spec[group] = checked
+          ? [...spec[group], root]
+          : spec[group].filter((id) => id !== root);
+      }
+      display();
+      if (restoreFocus) {
+        $("#selections")
+          .querySelector(
+            `[data-group="${group}"][data-root="${CSS.escape(root)}"]`,
+          )
+          ?.focus({ preventScroll: true });
+      }
+      refresh();
+    };
+    display();
+  }
+  return {
+    markup,
+    attach,
+    needsApply,
+    summary: () =>
+      ui.mode === "all"
+        ? "All usable cells selected."
+        : ui.mode === "group"
+          ? needsApply()
+            ? "Filtered group is pending."
+            : "Filtered group selected."
+          : "Individual selection.",
+  };
+}
+
 function numberField(name, label, value, min, max, step) {
   return `<label>${label}<input id="f-${name}" type="number" required value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
 }
@@ -716,6 +949,7 @@ async function experiment(token) {
     l23 = data().kind === "l23";
   if (!inventory.some((model) => model.id === spec.model))
     spec.model = inventory[0].id;
+  const picker = experimentCellPicker(spec, l23);
   page.innerHTML =
     header(
       "Experiment",
@@ -739,19 +973,19 @@ async function experiment(token) {
     </div>`,
     )}
     ${panel(
-      "Cell selections",
-      `<div class="panel-body"><div class="filters">
-      <input id="pick-cell" type="search" placeholder="Find a root ID" aria-label="Find a cell">
-      ${button("All usable cells", 'type="button" id="all-cells"', "small")}
-      ${button("Reset selection", 'type="button" id="reset-cells"', "small")}
-      ${state.catalog.references.some((r) => r.dataset === state.dataset && r.model === "published") ? button("Load reference", 'type="button" id="load-recipe"', "small") : ""}</div>
-      <p class="notice">Soma voltage and spikes are recorded for all simulated cells.${l23 ? " L2/3 supports one stimulus target." : " Choose up to eight cells for detailed branch voltage."}</p>
-      <div id="selections" class="selection"></div></div>`,
+      "Cell selection",
+      picker.markup,
+      state.catalog.references.some(
+        (r) => r.dataset === state.dataset && r.model === "published",
+      )
+        ? button("Load reference", 'type="button" id="load-recipe"', "small")
+        : "",
     )}
     </div><div class="stack">${panel(
       "Launch review",
       `<div class="panel-body">
-    <div id="preview"></div><p class="notice" id="cut"></p><p class="error" id="form-error" hidden></p>
+    <div id="preview"></div><p class="notice" id="selection-summary"></p><p class="notice" id="cut"></p><p class="error" id="form-error" hidden></p>
+    <details class="review-cells" id="review-cells"><summary>Selected cell IDs</summary><div id="review-ids"></div></details>
     <div class="actions" style="margin-top:13px">${button("Start simulation", 'type="submit" id="launch"', "primary")}</div>
     </div>`,
     )}${panel(
@@ -768,82 +1002,54 @@ async function experiment(token) {
     "threads",
     ...(l23 ? [] : ["onset", "pulse"]),
   ];
+  const selectedIds = $("#review-cells");
+  const showIds = () => {
+    if (!selectedIds.open) return;
+    $("#review-ids").innerHTML = [
+      ["simulate", "Simulated cells"],
+      ["stimulate", "Stimulus targets"],
+      ...(!l23 ? [["branches", "Branch probes"]] : []),
+    ]
+      .map(
+        ([key, label]) => `<label>${label} · ${fmt(spec[key].length)}
+      <textarea class="mono" readonly rows="${Math.min(4, Math.max(1, spec[key].length))}">${esc(spec[key].join("\n"))}</textarea></label>`,
+      )
+      .join("");
+  };
+  selectedIds.ontoggle = showIds;
+  let estimateRequest = 0;
   const refresh = () => {
     if (token !== epoch) return;
+    const request = ++estimateRequest;
+    $("#launch").disabled = true;
+    $("#selection-summary").textContent = picker.summary();
+    showIds();
+    $("#cut").textContent = "";
+    $("#form-error").hidden = true;
     $("#preview").innerHTML =
       `<div class="stats"><div><strong>${fmt(spec.simulate.length)}</strong><span>Simulate</span></div>
       <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div><div><strong>${fmt(spec.branches.length)}</strong><span>Branch probes</span></div></div>`;
     clearTimeout(estimateTimer);
+    if (picker.needsApply()) {
+      $("#cut").textContent = "Apply the filtered group before launching.";
+      return;
+    }
     estimateTimer = setTimeout(async () => {
       try {
         const check = await api("/api/estimate", spec);
-        if (token !== epoch) return;
+        if (token !== epoch || request !== estimateRequest) return;
         $("#cut").textContent =
           `${fmt(check.retained)} contacts retained · ${fmt(check.incoming_cut)} incoming and ${fmt(check.outgoing_cut)} outgoing omitted.`;
         $("#form-error").hidden = true;
         $("#launch").disabled = false;
       } catch (error) {
-        if (token !== epoch) return;
+        if (token !== epoch || request !== estimateRequest) return;
         $("#cut").textContent = "";
         $("#form-error").textContent = error.message;
         $("#form-error").hidden = false;
         $("#launch").disabled = true;
       }
     }, 180);
-  };
-  const displaySelection = () => {
-    const match = $("#pick-cell").value.trim();
-    const optionsList = match
-      ? data()
-          .cells.filter((c) => c.eligible && c.id.includes(match))
-          .map((c) => c.id)
-          .slice(0, 40)
-      : [
-          ...new Set([
-            ...spec.stimulate,
-            ...spec.branches,
-            ...spec.simulate.slice(0, 15),
-            selected(),
-          ]),
-        ].filter((id) => data().index[id]?.eligible);
-    $("#selections").innerHTML =
-      optionsList
-        .map(
-          (
-            id,
-          ) => `<div class="set-row"><span class="mono">${id}</span><div class="tiny-selectors">
-      ${[
-        ["simulate", "Simulate"],
-        ["stimulate", "Stimulate"],
-        ...(l23 ? [] : [["branches", "Branch"]]),
-      ]
-        .map(
-          ([key, label]) =>
-            `<label><input type="checkbox" data-group="${key}" data-root="${id}" ${spec[key].includes(id) ? "checked" : ""}>${label}</label>`,
-        )
-        .join("")}</div></div>`,
-        )
-        .join("") || '<p class="notice">No usable cells match this search.</p>';
-    $("#selections")
-      .querySelectorAll("input")
-      .forEach(
-        (input) =>
-          (input.onchange = () => {
-            const { group, root } = input.dataset;
-            if (input.checked) {
-              if (group === "stimulate" && l23) spec.stimulate = [root];
-              else if (!spec[group].includes(root)) spec[group].push(root);
-              if (!spec.simulate.includes(root)) spec.simulate.push(root);
-            } else {
-              spec[group] = spec[group].filter((id) => id !== root);
-              if (group === "simulate")
-                for (const related of ["stimulate", "branches"])
-                  spec[related] = spec[related].filter((id) => id !== root);
-            }
-            displaySelection();
-            refresh();
-          }),
-      );
   };
   fields.forEach(
     (field) =>
@@ -853,18 +1059,6 @@ async function experiment(token) {
         refresh();
       }),
   );
-  $("#pick-cell").oninput = displaySelection;
-  $("#all-cells").onclick = () => {
-    spec.simulate = data()
-      .cells.filter((c) => c.eligible)
-      .map((c) => c.id);
-    displaySelection();
-    refresh();
-  };
-  $("#reset-cells").onclick = () => {
-    state.drafts[state.dataset] = defaultDraft();
-    render();
-  };
   if ($("#load-recipe"))
     $("#load-recipe").onclick = handle(async () => {
       const reference = state.catalog.references.find(
@@ -889,10 +1083,12 @@ async function experiment(token) {
       spec.amplitude = info.stimulus.amplitude_na;
       spec.onset = info.stimulus.onset_ms ?? 0;
       spec.pulse = info.stimulus.duration_ms;
+      cellPickers.delete(spec);
       render();
     });
   $("#experiment").onsubmit = handle(async (e) => {
     e.preventDefault();
+    if (picker.needsApply() || $("#launch").disabled) return;
     $("#launch").disabled = true;
     try {
       const queued = await api("/api/runs", spec);
@@ -908,7 +1104,7 @@ async function experiment(token) {
       throw error;
     }
   });
-  displaySelection();
+  picker.attach(refresh);
   refresh();
 }
 function statePill(s) {
