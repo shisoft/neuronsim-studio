@@ -15,6 +15,7 @@ const state = {
   dataset: initialDataset,
   selected: { [initialDataset]: deepLink.get("cell") },
   replayId: deepLink.get("run"),
+  activeJob: deepLink.get("job"),
   catalogEdit: deepLink.get("model"),
   catalogRuntime: deepLink.get("runtime"),
   catalogTab: ["models", "runtimes"].includes(deepLink.get("catalog"))
@@ -1107,6 +1108,44 @@ async function experiment(token) {
   picker.attach(refresh);
   refresh();
 }
+function jobPhase(log) {
+  for (const line of log.trim().split("\n").reverse()) {
+    if (line.includes("NeuronSim results ready")) return "Recordings published";
+    const integrated = line.match(
+      /(?:long_protocol: |Simulated )(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?) ms/,
+    );
+    if (integrated) {
+      const [, done, total] = integrated;
+      return Number(done) >= Number(total)
+        ? `Saving recordings · ${total} ms integrated`
+        : `Integrating · ${done} / ${total} ms`;
+    }
+    if (
+      line.includes("Starting fixed-step simulation") ||
+      /^\s*"construction_seconds":/.test(line)
+    )
+      return "Starting integration";
+    const pairs = line.match(/Connected ([\d,]+)\/([\d,]+) observed pairs/);
+    if (pairs) return `Connecting cells · ${pairs[1]} / ${pairs[2]} pairs`;
+    if (/All \d+ cells use/.test(line)) return "Connecting cells";
+    const built = line.match(
+      /(?:Building cells |Loaded )(\d+)\/(\d+)(?: cells)?; elapsed ([\d.]+) s/,
+    );
+    if (built) {
+      const [, done, total, elapsed] = built;
+      return Number(done) === Number(total)
+        ? `Building cells complete · ${fmt(Number(total))} cells · ${elapsed} s elapsed`
+        : `Building cells · ${fmt(Number(done))} / ${fmt(Number(total))} · ${elapsed} s elapsed`;
+    }
+    const legacy = line.match(
+      /Published regional cells \d+\/\d+; elapsed ([\d.]+) s/,
+    );
+    if (legacy) return `Building cells · ${legacy[1]} s elapsed`;
+    if (line.includes("NeuronSim started as Slurm job"))
+      return "Preparing input files";
+  }
+  return "";
+}
 function statePill(s) {
   const status = s.state;
   return `<span class="pill ${status === "COMPLETED" ? "ok" : activeStates.has(status) ? "" : "warn"}">${esc(status.replaceAll("_", " "))}</span>`;
@@ -1196,14 +1235,12 @@ async function runs(token) {
     const info = await api(resultUrl(current.id, "logs"));
     if (token !== epoch) return;
     $("#job-log").textContent = info.log || "Waiting for scheduler output…";
-    const progress = [
-      ...info.log.matchAll(
-        /(?:long_protocol: |Simulated )(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?) ms/g,
-      ),
-    ].at(-1);
-    if (progress)
-      $("#job-progress").textContent =
-        `${current.state} · ${progress[1]} / ${progress[2]} ms integrated`;
+    const phase = jobPhase(info.log);
+    if (current.state === "RUNNING" && phase) {
+      $("#job-progress").textContent = phase;
+    } else if (current.state === "COMPLETED") {
+      $("#job-progress").textContent = "Completed · Recordings ready";
+    }
   }
   if (token === epoch && list.some((r) => activeStates.has(r.state)))
     pollTimer = setTimeout(() => render(), 2600);
