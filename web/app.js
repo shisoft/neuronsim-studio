@@ -28,7 +28,7 @@ const state = {
   showSynapses: { pre: true, post: true },
   search: "",
   kind: "",
-  order: "default",
+  cellSort: null,
   limit: 80,
   yaw: -0.17,
   pitch: 0.12,
@@ -758,29 +758,55 @@ function hookSelects() {
 function browserTable() {
   const list = data().cells;
   const types = [...new Set(list.map((c) => c.type))].sort();
+  const columns = [
+    ["id", "Root ID"],
+    ["type", "Cell type"],
+    ["incoming", "Incoming"],
+    ["outgoing", "Outgoing"],
+    ["eligible", "Geometry"],
+  ];
   return panel(
     "Cells",
-    `<div class="table-wrap cell-table-scroll" tabindex="0" aria-label="Cell results"><table><thead><tr><th>Root ID</th><th>Cell type</th><th>Incoming</th><th>Outgoing</th><th>Geometry</th></tr></thead>
-    <tbody id="cell-rows"></tbody></table></div><div class="viz-footer"><span id="cell-count"></span>${button("Show more", 'id="more"', "small")}</div>`,
+    `<div class="table-wrap cell-table-scroll" tabindex="0" aria-label="Cell results"><table><thead><tr>
+    ${columns.map(([key, label]) => `<th scope="col"><button type="button" class="cell-sort" data-cell-sort="${key}">${label}<span aria-hidden="true">↕</span></button></th>`).join("")}
+    </tr></thead><tbody id="cell-rows"></tbody></table></div>
+    <div class="viz-footer"><span id="cell-count"></span><div class="row">
+    ${button("Reset sort", 'id="reset-cell-sort" hidden', "small")}${button("Show more", 'id="more"', "small")}</div></div>`,
     `<div class="filters"><input id="search" type="search" placeholder="Search root ID" aria-label="Search root ID" value="${esc(state.search)}">
-    <select id="kind" aria-label="Cell type">${options([["", "All cell types"], ...types.map((t) => [t, t])], state.kind)}</select>
-    <select id="rank" aria-label="Rank cells">${options(
-      [
-        ["default", "Dataset order"],
-        ["incoming", "Most incoming"],
-        ["outgoing", "Most outgoing"],
-      ],
-      state.order,
-    )}</select></div>`,
+    <select id="kind" aria-label="Cell type">${options([["", "All cell types"], ...types.map((t) => [t, t])], state.kind)}</select></div>`,
   );
 }
 function updateTable() {
-  let list = data().cells.filter(
+  const list = data().cells.filter(
     (c) =>
       c.id.includes(state.search) && (!state.kind || c.type === state.kind),
   );
-  if (state.order !== "default")
-    list = list.slice().sort((a, b) => b[state.order] - a[state.order]);
+  const sort = state.cellSort;
+  if (sort)
+    list.sort((a, b) => {
+      const left = a[sort.key],
+        right = b[sort.key];
+      const order =
+        typeof left === "string"
+          ? left.localeCompare(right)
+          : Number(left) - Number(right);
+      return sort.direction * order || a.id.localeCompare(b.id);
+    });
+  page.querySelectorAll("[data-cell-sort]").forEach((control) => {
+    const heading = control.closest("th");
+    const arrow = control.querySelector("span");
+    if (sort?.key === control.dataset.cellSort) {
+      heading.setAttribute(
+        "aria-sort",
+        sort.direction === 1 ? "ascending" : "descending",
+      );
+      arrow.textContent = sort.direction === 1 ? "↑" : "↓";
+    } else {
+      heading.removeAttribute("aria-sort");
+      arrow.textContent = "↕";
+    }
+  });
+  $("#reset-cell-sort").hidden = !sort;
   $("#cell-rows").innerHTML =
     list
       .slice(0, state.limit)
@@ -841,9 +867,24 @@ async function explore(token) {
     state.limit = 80;
     updateTable();
   };
-  $("#rank").onchange = (e) => {
+  page.querySelectorAll("[data-cell-sort]").forEach((control) => {
+    control.onclick = () => {
+      const key = control.dataset.cellSort;
+      const current = state.cellSort;
+      const direction =
+        current?.key === key
+          ? -current.direction
+          : ["incoming", "outgoing"].includes(key)
+            ? -1
+            : 1;
+      state.cellSort = { key, direction };
+      table.scrollTop = 0;
+      updateTable();
+    };
+  });
+  $("#reset-cell-sort").onclick = () => {
     table.scrollTop = 0;
-    state.order = e.target.value;
+    state.cellSort = null;
     updateTable();
   };
   $("#more").onclick = () => {

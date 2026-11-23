@@ -1188,6 +1188,29 @@ input[type="range"] {
   z-index: 1;
   background: var(--panel);
 }
+.cell-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.cell-sort span {
+  width: 1em;
+  color: var(--sub);
+}
+.cell-sort:hover,
+th[aria-sort] .cell-sort,
+th[aria-sort] .cell-sort span {
+  color: var(--accent);
+}
+#reset-cell-sort[hidden],
+#more[hidden] {
+  display: none;
+}
 .replay-controls {
   left: var(--overlay-gap);
   right: var(--overlay-gap);
