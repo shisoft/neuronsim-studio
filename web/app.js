@@ -200,17 +200,11 @@ function defaultDraft() {
     )
     .slice(0, 3);
   return {
+    ...state.catalog.experiment_defaults[data().kind],
     dataset: state.dataset,
-    model: usableModels()[0]?.id || "",
     simulate: roots,
-    stimulate: [roots[0]],
-    branches: minnie ? [roots[0]] : [],
-    duration: 25,
-    onset: minnie ? 5 : 0,
-    pulse: minnie ? 10 : 1,
-    amplitude: minnie ? 0.5 : 1,
-    weight: 0.01,
-    threads: state.catalog.max_threads,
+    stimulate: roots.slice(0, 1),
+    branches: minnie ? roots.slice(0, 1) : [],
     name: "",
   };
 }
@@ -931,10 +925,6 @@ function experimentCellPicker(spec, l23) {
 function numberField(name, label, value, min, max, step) {
   return `<label>${label}<input id="f-${name}" type="number" required value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
 }
-function defaultJobName(spec) {
-  const suffix = Number.isFinite(spec.duration) ? ` · ${spec.duration} ms` : "";
-  return data().name.slice(0, 80 - suffix.length) + suffix;
-}
 async function experiment(token) {
   const inventory = usableModels();
   if (archivedDataset() || !inventory.length) {
@@ -967,7 +957,7 @@ async function experiment(token) {
       "Model and protocol",
       `<div class="panel-body field-grid">
       <label class="wide-field">Job name<input id="f-name" type="text" maxlength="80" value="${esc(spec.name)}"
-        placeholder="${esc(defaultJobName(spec))}"><small class="notice">Leave blank to use the dataset name and simulation duration.</small></label>
+        placeholder="Automatic name"><small class="notice">Leave blank to name the job from settings that differ from the defaults.</small></label>
       <label>Channel model<select id="f-model">${options(
         inventory.map((m) => [m.id, m.name]),
         spec.model,
@@ -1031,9 +1021,8 @@ async function experiment(token) {
     if (token !== epoch) return;
     const request = ++estimateRequest;
     $("#launch").disabled = true;
-    $("#f-name").placeholder = defaultJobName(spec);
-    $("#review-job-name").textContent =
-      spec.name?.trim() || defaultJobName(spec);
+    $("#f-name").placeholder = "Automatic name";
+    $("#review-job-name").textContent = spec.name?.trim() || "Automatic name";
     $("#selection-summary").textContent = picker.summary();
     showIds();
     $("#cut").textContent = "";
@@ -1050,6 +1039,8 @@ async function experiment(token) {
       try {
         const check = await api("/api/estimate", spec);
         if (token !== epoch || request !== estimateRequest) return;
+        $("#review-job-name").textContent = check.job_name;
+        if (!spec.name?.trim()) $("#f-name").placeholder = check.job_name;
         $("#cut").textContent =
           `${fmt(check.retained)} contacts retained · ${fmt(check.incoming_cut)} incoming and ${fmt(check.outgoing_cut)} outgoing omitted.`;
         $("#form-error").hidden = true;
@@ -1289,7 +1280,9 @@ async function runs(token) {
       $("#job-log")?.scrollIntoView({ block: "nearest" });
     } else if (duplicate) {
       const run = list.find((item) => item.id === duplicate);
-      state.drafts[state.dataset] = structuredClone(run.experiment);
+      const copy = structuredClone(run.experiment);
+      if (copy.name_source === "auto") copy.name = "";
+      state.drafts[state.dataset] = copy;
       route("experiment");
     } else if (cancel) {
       control.disabled = true;

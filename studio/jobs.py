@@ -41,6 +41,40 @@ class Jobs:
                 if state["state"] in {"QUEUED", "RUNNING"}:
                     write(path, {"state": "INTERRUPTED", "detail": "Local worker restarted"})
 
+    def defaults(self, kind):
+        minnie = kind == "minnie"
+        model = next((key for key, entry in self.registry.entries["models"].items()
+                      if not entry["archived"] and self.registry.available(entry["runtime"])), "")
+        return {
+            "model": model, "duration": 25, "onset": 5 if minnie else 0,
+            "pulse": 10 if minnie else 1, "amplitude": 0.5 if minnie else 1,
+            "weight": 0.01, "threads": self.settings.get("max_threads", 16),
+        }
+
+    def automatic_name(self, data, spec, model, defaults):
+        def number_text(value):
+            return str(int(value)) if value == int(value) else str(value)
+
+        changes = [
+            f"{label} {number_text(spec[key])} {units}".rstrip()
+            for key, label, units in (
+                ("duration", "duration", "ms"), ("amplitude", "current", "nA"),
+                ("onset", "onset", "ms"), ("pulse", "pulse", "ms"),
+                ("weight", "synapse", "µS"), ("threads", "threads", ""),
+            )
+            if spec[key] != defaults[key]
+        ]
+        if spec["model"] != defaults["model"]:
+            changes.append(f"model {model['name']} ({model['revision']})")
+        for group, label, count in (
+            ("simulate", "cells", min(3, sum(cell["eligible"] for cell in data.cells.values()))),
+            ("stimulate", "targets", 1),
+            ("branches", "branch probes", int(data.minnie)),
+        ):
+            if len(spec[group]) != count:
+                changes.append(f"{len(spec[group])} {label}")
+        return " · ".join([data.name, *(changes or ["Default settings"])])
+
     def validate(self, spec):
         if not isinstance(spec, dict):
             raise ValueError("An experiment must be an object")
@@ -66,11 +100,12 @@ class Jobs:
         if len(groups["branches"]) > 8 or (not data.minnie and (len(groups["stimulate"]) != 1 or groups["branches"])):
             raise ValueError("L2/3 supports one stimulus target and soma recording. Minnie supports up to eight branch probes.")
         model = spec.get("model")
-        self.registry.model(model)
+        model_entry, _ = self.registry.model(model)
+        defaults = self.defaults(data.kind)
         duration = bounded(spec.get("duration"), 1, 1000, "Duration")
         if abs(round(duration * 10) - duration * 10) > 1e-9:
             raise ValueError("Duration must align with the 0.1 ms recording grid")
-        max_threads = self.settings.get("max_threads", 16)
+        max_threads = defaults["threads"]
         threads = bounded(spec.get("threads", max_threads), 1, max_threads, "Threads")
         if int(threads) != threads:
             raise ValueError("Threads must be a whole number")
@@ -84,13 +119,12 @@ class Jobs:
         name = name.strip()
         if len(name) > 80 or (name and not name.isprintable()):
             raise ValueError("Job name must be printable and at most 80 characters")
-        if not name:
-            suffix = f" · {duration:g} ms"
-            name = data.name[:80 - len(suffix)] + suffix
-        return {"dataset": key, "model": model, "name": name, **groups, "duration": duration,
-                "onset": onset, "pulse": pulse, "threads": int(threads),
-                "amplitude": bounded(spec.get("amplitude"), -5, 5, "Current"),
-                "weight": bounded(spec.get("weight"), 0, 1, "Synaptic conductance")}
+        resolved = {"dataset": key, "model": model, **groups, "duration": duration,
+                    "onset": onset, "pulse": pulse, "threads": int(threads),
+                    "amplitude": bounded(spec.get("amplitude"), -5, 5, "Current"),
+                    "weight": bounded(spec.get("weight"), 0, 1, "Synaptic conductance")}
+        return {**resolved, "name": name or self.automatic_name(data, resolved, model_entry, defaults),
+                "name_source": "custom" if name else "auto"}
 
     def estimate(self, spec):
         data = self.datasets[spec["dataset"]]

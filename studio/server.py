@@ -69,7 +69,8 @@ def make_handler(settings):
                         key = route[3] if len(route) == 4 else None
                         return self.send_json(registry.change(route[2], key, body), 200 if key else 201)
                     if route == ["api", "estimate"]:
-                        return self.send_json(jobs.estimate(jobs.validate(body)))
+                        resolved = jobs.validate(body)
+                        return self.send_json({**jobs.estimate(resolved), "job_name": resolved["name"]})
                     if route == ["api", "runs"]:
                         return self.send_json(jobs.launch(body), 201)
                     if len(route) == 4 and route[:2] == ["api", "runs"] and route[3] == "cancel":
@@ -91,6 +92,7 @@ def make_handler(settings):
                         "references": [{"id": name, "dataset": name.split("-")[0], "model": name.split("-")[1]}
                                        for name in saved],
                         "scheduler": jobs.scheduler, "max_threads": settings.get("max_threads", 16),
+                        "experiment_defaults": {kind: jobs.defaults(kind) for kind in ("minnie", "l23")},
                     })
                 if len(route) >= 3 and route[:2] == ["api", "datasets"]:
                     data = datasets[route[2]]
