@@ -1000,3 +1000,24 @@ input[type="range"] {
   font-weight: 650;
   font-size: 14px;
 }
+.job-meter {
+  margin-top: 9px;
+}
+.job-meter-caption {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.job-meter-caption strong {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.job-meter progress {
+  display: block;
+  width: 100%;
+  height: 12px;
+  accent-color: var(--accent);
+}

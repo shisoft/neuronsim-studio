@@ -1112,43 +1112,92 @@ async function experiment(token) {
   picker.attach(refresh);
   refresh();
 }
+function measuredProgress(label, done, total) {
+  const numerator = Number(done.replaceAll(",", ""));
+  const denominator = Number(total.replaceAll(",", ""));
+  return {
+    label,
+    percent:
+      denominator > 0
+        ? Math.min(
+            100,
+            Math.max(0, Math.floor((100 * numerator) / denominator)),
+          )
+        : null,
+  };
+}
+
 function jobPhase(log) {
   for (const line of log.trim().split("\n").reverse()) {
-    if (line.includes("NeuronSim results ready")) return "Recordings published";
+    if (line.includes("NeuronSim results ready"))
+      return { label: "Recordings published", percent: 100 };
     const integrated = line.match(
       /(?:long_protocol: |Simulated )(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?) ms/,
     );
     if (integrated) {
       const [, done, total] = integrated;
       return Number(done) >= Number(total)
-        ? `Saving recordings · ${total} ms integrated`
-        : `Integrating · ${done} / ${total} ms`;
+        ? { label: `Saving recordings · ${total} ms integrated` }
+        : measuredProgress(`Integrating · ${done} / ${total} ms`, done, total);
     }
     if (
       line.includes("Starting fixed-step simulation") ||
       /^\s*"construction_seconds":/.test(line)
     )
-      return "Starting integration";
+      return { label: "Starting integration" };
     const pairs = line.match(/Connected ([\d,]+)\/([\d,]+) observed pairs/);
-    if (pairs) return `Connecting cells · ${pairs[1]} / ${pairs[2]} pairs`;
-    if (/All \d+ cells use/.test(line)) return "Connecting cells";
+    if (pairs)
+      return measuredProgress(
+        `Connecting cells · ${pairs[1]} / ${pairs[2]} pairs`,
+        pairs[1],
+        pairs[2],
+      );
+    if (/All \d+ cells use/.test(line)) return { label: "Connecting cells" };
     const built = line.match(
       /(?:Building cells |Loaded )(\d+)\/(\d+)(?: cells)?; elapsed ([\d.]+) s/,
     );
     if (built) {
       const [, done, total, elapsed] = built;
-      return Number(done) === Number(total)
-        ? `Building cells complete · ${fmt(Number(total))} cells · ${elapsed} s elapsed`
-        : `Building cells · ${fmt(Number(done))} / ${fmt(Number(total))} · ${elapsed} s elapsed`;
+      const label =
+        done === total
+          ? `Building cells complete · ${fmt(Number(total))} cells · ${elapsed} s elapsed`
+          : `Building cells · ${fmt(Number(done))} / ${fmt(Number(total))} · ${elapsed} s elapsed`;
+      return measuredProgress(label, done, total);
     }
     const legacy = line.match(
       /Published regional cells \d+\/\d+; elapsed ([\d.]+) s/,
     );
-    if (legacy) return `Building cells · ${legacy[1]} s elapsed`;
+    if (legacy) return { label: `Building cells · ${legacy[1]} s elapsed` };
     if (line.includes("NeuronSim started as Slurm job"))
-      return "Preparing input files";
+      return { label: "Preparing input files" };
   }
-  return "";
+  return null;
+}
+
+function showJobProgress(job, log) {
+  const phase = job.state === "RUNNING" ? jobPhase(log) : null;
+  const complete = job.state === "COMPLETED";
+  const label = complete
+    ? "Completed · Recordings ready"
+    : phase?.label || job.detail || job.state;
+  const status = $("#job-progress");
+  if (status.textContent !== label) status.textContent = label;
+
+  const visible =
+    complete || ["RUNNING", "CONFIGURING", "COMPLETING"].includes(job.state);
+  const meter = $("#job-meter");
+  meter.hidden = !visible;
+  if (!visible) return;
+  const progress = $("#job-progress-bar");
+  const value = complete ? 100 : phase?.percent;
+  if (value == null) progress.removeAttribute("value");
+  else progress.value = value;
+  $("#job-meter-label").textContent = complete
+    ? "Job complete"
+    : value == null
+      ? "Working"
+      : "Stage progress";
+  $("#job-meter-value").textContent = value == null ? "" : `${value}%`;
 }
 function statePill(s) {
   const status = s.state;
@@ -1235,6 +1284,10 @@ async function runs(token) {
         ? panel(
             `Job log · ${current.job_id ? "Slurm #" + esc(current.job_id) : current.id.slice(0, 8)}`,
             `<div class="panel-body"><div id="job-progress" class="notice" role="status">${esc(current.detail || current.state)}</div>
+      <div class="job-meter" id="job-meter" hidden>
+        <div class="job-meter-caption"><span id="job-meter-label">Stage progress</span><strong id="job-meter-value"></strong></div>
+        <progress id="job-progress-bar" max="100" aria-labelledby="job-meter-label" aria-describedby="job-progress"></progress>
+      </div>
       <pre class="log" id="job-log" tabindex="0" aria-label="Job log output">Loading log…</pre></div>`,
             button(
               "Pause follow",
@@ -1297,6 +1350,7 @@ async function runs(token) {
   });
 
   const showLog = current ? connectJobLog() : null;
+  if (current) showJobProgress(current, "");
   let refreshVersion = 0;
   async function refreshLog(version = refreshVersion) {
     if (!current) return;
@@ -1304,15 +1358,7 @@ async function runs(token) {
     const info = await api(resultUrl(job.id, "logs"));
     if (token !== epoch || version !== refreshVersion) return;
     showLog(info.log);
-    const phase = jobPhase(info.log);
-    const progress =
-      job.state === "COMPLETED"
-        ? "Completed · Recordings ready"
-        : job.state === "RUNNING" && phase
-          ? phase
-          : job.detail || job.state;
-    const status = $("#job-progress");
-    if (status.textContent !== progress) status.textContent = progress;
+    showJobProgress(job, info.log);
   }
 
   async function refreshRuns() {
