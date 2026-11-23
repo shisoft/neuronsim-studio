@@ -24,13 +24,23 @@ def subset_csv(source, target, include):
         writer.writerows(row for row in reader if include(row))
 
 
+def write_model_summary(output, manifest, overrides):
+    summary_path = output / "long_protocol/summary.json"
+    summary = json.loads(summary_path.read_text())
+    summary["studio_model"] = {"name": manifest.get("model_name"), "revision": manifest.get("model_revision"),
+                               "runtime": manifest.get("model_runtime"), "overrides": overrides}
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
+
+
 def run(manifest, output, threads):
     output.mkdir(parents=True, exist_ok=True)
     os.environ.update(NEURON_MODULE_OPTIONS="-nogui", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    if __package__:
+        from .point_models import POINT_MODELS, run as run_point_model
+    else:
+        from point_models import POINT_MODELS, run as run_point_model
     engine = Path(manifest["engine"])
     sys.path[:0] = [str(engine), str(engine / "tools")]
-    from neuronsim import config, network, simulation
-
     spec = manifest["experiment"]
     roots = set(spec["simulate"])
     source = Path(manifest["data"])
@@ -38,10 +48,19 @@ def run(manifest, output, threads):
         for name, expected in hashes.items():
             if hashlib.sha256((folder / name).read_bytes()).hexdigest() != expected:
                 raise RuntimeError(f"Experiment input changed after submission ({name})")
+    runtime = manifest.get("model_runtime", spec["model"])
+    overrides = validate_overrides(manifest.get("model_overrides", {}), runtime)
+    if runtime in POINT_MODELS:
+        run_point_model(runtime, manifest, output, threads, overrides)
+        write_model_summary(output, manifest, overrides)
+        return
+
+    from neuronsim import config, network, simulation
+
     preset = config.PARAMETERS
     custom = None
     load_model = network.load_published_model
-    if manifest.get("model_runtime", spec["model"]) != "published":
+    if runtime != "published":
         custom_dir = Path(manifest["custom_launcher"]).parent
         sys.path.insert(0, str(custom_dir))
         original = custom_dir / "original_mods"
@@ -53,7 +72,6 @@ def run(manifest, output, threads):
         load_model = custom.load_custom_model
         simulation.PROFILE = Path(manifest["custom_launcher"]).with_name("cell_no_field.py")
 
-    overrides = validate_overrides(manifest.get("model_overrides", {}))
     if overrides:
         def load_with_overrides(h, neuron):
             source_manifest, base_profile = load_model(h, neuron)
@@ -119,11 +137,7 @@ def run(manifest, output, threads):
         simulation.run(args)
     if custom:
         custom.annotate(output)
-    summary_path = output / "long_protocol/summary.json"
-    summary = json.loads(summary_path.read_text())
-    summary["studio_model"] = {"name": manifest.get("model_name"), "revision": manifest.get("model_revision"),
-                               "runtime": manifest.get("model_runtime"), "overrides": overrides}
-    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
+    write_model_summary(output, manifest, overrides)
 
 
 if __name__ == "__main__":

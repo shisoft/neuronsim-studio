@@ -14,6 +14,7 @@ import sys
 import uuid
 
 from .catalog import ROOT, read_json, write
+from .point_models import POINT_MODELS
 
 
 def bounded(value, low, high, name):
@@ -69,7 +70,7 @@ class Jobs:
         for group, label, count in (
             ("simulate", "cells", min(3, sum(cell["eligible"] for cell in data.cells.values()))),
             ("stimulate", "targets", 1),
-            ("branches", "branch probes", int(data.minnie)),
+            ("branches", "branch probes", int(data.minnie and model["runtime"] not in POINT_MODELS)),
         ):
             if len(spec[group]) != count:
                 changes.append(f"{len(spec[group])} {label}")
@@ -101,11 +102,14 @@ class Jobs:
             raise ValueError("L2/3 supports one stimulus target and soma recording. Minnie supports up to eight branch probes.")
         model = spec.get("model")
         model_entry, _ = self.registry.model(model)
+        runtime = model_entry["runtime"]
+        if runtime in POINT_MODELS and groups["branches"]:
+            raise ValueError("Single-compartment models record soma voltage and spikes")
         defaults = self.defaults(data.kind)
         duration = bounded(spec.get("duration"), 1, 1000, "Duration")
         if abs(round(duration * 10) - duration * 10) > 1e-9:
             raise ValueError("Duration must align with the 0.1 ms recording grid")
-        max_threads = defaults["threads"]
+        max_threads = 1 if runtime == "lif" else defaults["threads"]
         threads = bounded(spec.get("threads", max_threads), 1, max_threads, "Threads")
         if int(threads) != threads:
             raise ValueError("Threads must be a whole number")

@@ -901,7 +901,7 @@ function replaceSimulationCells(spec, roots) {
   spec.branches = spec.branches.filter((id) => members.has(id));
 }
 
-function experimentCellPicker(spec, l23) {
+function experimentCellPicker(spec, l23, branchProbes) {
   const eligible = data().cells.filter((cell) => cell.eligible);
   const ui = cellPickers.get(spec) || {
     mode: spec.simulate.length === eligible.length ? "all" : "individual",
@@ -958,12 +958,12 @@ function experimentCellPicker(spec, l23) {
     <p id="selection-help" class="notice"></p>
     <div class="selection table-wrap"><table class="cell-picker-table">
       <thead><tr><th scope="col">Cell · root ID</th><th scope="col">Simulate</th>
-        <th scope="col">Stimulate</th>${l23 ? "" : '<th scope="col">Branch probe</th>'}</tr></thead>
+        <th scope="col">Stimulate</th>${branchProbes ? '<th scope="col">Branch probe</th>' : ""}</tr></thead>
       <tbody id="selections"></tbody></table></div>
     <div class="cell-actions cell-list-footer"><span id="showing-cells" class="muted"></span>
       ${button("Show more", 'type="button" id="more-picks"', "small")}</div>
     <p class="notice">Soma voltage and spikes are recorded for every simulated cell.
-      ${l23 ? "Select one stimulus target." : "Select up to eight cells for detailed branch voltage."}</p>
+      ${l23 ? "Select one stimulus target." : branchProbes ? "Select up to eight cells for detailed branch voltage." : ""}</p>
     </div>`;
 
   function attach(refresh) {
@@ -995,11 +995,11 @@ function experimentCellPicker(spec, l23) {
       $("#clear-cells").disabled = !spec.simulate.length;
       $("#selection-help").textContent = group
         ? ui.applied
-          ? "These cells are in the simulation. Choose stimulus targets and branch probes from the list."
+          ? "These cells are in the simulation. Choose stimulus targets from the list."
           : "Filter by ID, type, or polarity, then apply the matching group."
         : individual
-          ? "Check Simulate to include a cell, then choose any targets or probes from those cells."
-          : "Every usable cell is included. Filters help you find targets and probes.";
+          ? "Check Simulate to include a cell, then choose stimulus targets from those cells."
+          : "Every usable cell is included. Filters help you find stimulus targets.";
       const checkbox = (cell, role, set, disabled) =>
         `<input type="checkbox" data-group="${role}" data-root="${cell.id}"
           aria-label="${role === "branches" ? "Record branches for" : role === "stimulate" ? "Stimulate" : "Simulate"} ${cell.id}"
@@ -1012,10 +1012,10 @@ function experimentCellPicker(spec, l23) {
               `<tr><td><span class="mono">${cell.id}</span><small>${esc(cell.type)}${cell.ei ? ` · ${cell.ei === "E" ? "Excitatory" : "Inhibitory"}` : ""}</small></td>
           <td>${checkbox(cell, "simulate", simulated, !individual)}</td>
           <td>${checkbox(cell, "stimulate", stimulated, !simulated.has(cell.id) || needsApply())}</td>
-          ${l23 ? "" : `<td>${checkbox(cell, "branches", probes, !simulated.has(cell.id) || needsApply() || (!probes.has(cell.id) && probes.size >= 8))}</td>`}</tr>`,
+          ${branchProbes ? `<td>${checkbox(cell, "branches", probes, !simulated.has(cell.id) || needsApply() || (!probes.has(cell.id) && probes.size >= 8))}</td>` : ""}</tr>`,
           )
           .join("") ||
-        `<tr><td colspan="${l23 ? 3 : 4}">No usable cells match the current filters.</td></tr>`;
+        `<tr><td colspan="${branchProbes ? 4 : 3}">No usable cells match the current filters.</td></tr>`;
       $("#showing-cells").textContent =
         `Showing ${fmt(Math.min(visible.length, ui.limit))} of ${fmt(visible.length)}`;
       $("#more-picks").hidden = visible.length <= ui.limit;
@@ -1145,7 +1145,15 @@ async function experiment(token) {
     l23 = data().kind === "l23";
   if (!inventory.some((model) => model.id === spec.model))
     spec.model = inventory[0].id;
-  const picker = experimentCellPicker(spec, l23);
+  const model = inventory.find((entry) => entry.id === spec.model);
+  const branchProbes = !l23 && !model.point_model;
+  const singleThread = model.runtime === "lif";
+  const requestSpec = () => ({
+    ...spec,
+    branches: branchProbes ? spec.branches : [],
+    threads: singleThread ? 1 : spec.threads,
+  });
+  const picker = experimentCellPicker(spec, l23, branchProbes);
   page.innerHTML =
     header(
       "Experiment",
@@ -1158,16 +1166,16 @@ async function experiment(token) {
       `<div class="panel-body field-grid">
       <label class="wide-field">Job name<input id="f-name" type="text" maxlength="80" value="${esc(spec.name)}"
         placeholder="Automatic name"><small class="notice">Leave blank to name the job from settings that differ from the defaults.</small></label>
-      <label>Channel model<select id="f-model">${options(
+      <label>Neuron model<select id="f-model">${options(
         inventory.map((m) => [m.id, m.name]),
         spec.model,
       )}</select></label>
-      <label>Compute threads<input id="f-threads" type="number" required value="${spec.threads}" min="1" max="${state.catalog.max_threads}" step="1"></label>
+      <label>Compute threads<input id="f-threads" type="number" required value="${singleThread ? 1 : spec.threads}" min="1" max="${state.catalog.max_threads}" step="1" ${singleThread ? "readonly" : ""}></label>
       ${numberField("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
       ${numberField("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
       ${l23 ? "" : numberField("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, 0.025) + numberField("pulse", "Pulse width (ms)", spec.pulse, 0.025, 1000, 0.025)}
       ${numberField("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
-      <div class="notice">0.025 ms timestep · 0.1 ms recordings${l23 ? " · 1 ms pulse at onset" : ""}</div>
+      <div class="notice">0.025 ms timestep · 0.1 ms recordings${l23 ? " · 1 ms pulse at onset" : ""}${model.point_model ? " · Single compartment per cell" : ""}</div>
     </div>`,
     )}
     ${panel(
@@ -1194,7 +1202,6 @@ async function experiment(token) {
   $("#open-runs").onclick = () => route("runs");
   const fields = [
     "name",
-    "model",
     "duration",
     "amplitude",
     "weight",
@@ -1207,7 +1214,7 @@ async function experiment(token) {
     $("#review-ids").innerHTML = [
       ["simulate", "Simulated cells"],
       ["stimulate", "Stimulus targets"],
-      ...(!l23 ? [["branches", "Branch probes"]] : []),
+      ...(branchProbes ? [["branches", "Branch probes"]] : []),
     ]
       .map(
         ([key, label]) => `<label>${label} · ${fmt(spec[key].length)}
@@ -1229,7 +1236,7 @@ async function experiment(token) {
     $("#form-error").hidden = true;
     $("#preview").innerHTML =
       `<div class="stats"><div><strong>${fmt(spec.simulate.length)}</strong><span>Simulate</span></div>
-      <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div><div><strong>${fmt(spec.branches.length)}</strong><span>Branch probes</span></div></div>`;
+      <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div>${branchProbes ? `<div><strong>${fmt(spec.branches.length)}</strong><span>Branch probes</span></div>` : ""}</div>`;
     clearTimeout(estimateTimer);
     if (picker.needsApply()) {
       $("#cut").textContent = "Apply the filtered group before launching.";
@@ -1237,7 +1244,7 @@ async function experiment(token) {
     }
     estimateTimer = setTimeout(async () => {
       try {
-        const check = await api("/api/estimate", spec);
+        const check = await api("/api/estimate", requestSpec());
         if (token !== epoch || request !== estimateRequest) return;
         $("#review-job-name").textContent = check.job_name;
         if (!spec.name?.trim()) $("#f-name").placeholder = check.job_name;
@@ -1258,12 +1265,14 @@ async function experiment(token) {
     (field) =>
       ($("#f-" + field).oninput = (e) => {
         spec[field] =
-          field === "model" || field === "name"
-            ? e.target.value
-            : e.target.valueAsNumber;
+          field === "name" ? e.target.value : e.target.valueAsNumber;
         refresh();
       }),
   );
+  $("#f-model").onchange = (event) => {
+    spec.model = event.target.value;
+    render();
+  };
   if ($("#load-recipe"))
     $("#load-recipe").onclick = handle(async () => {
       const reference = state.catalog.references.find(
@@ -1296,7 +1305,7 @@ async function experiment(token) {
     if (picker.needsApply() || $("#launch").disabled) return;
     $("#launch").disabled = true;
     try {
-      const queued = await api("/api/runs", spec);
+      const queued = await api("/api/runs", requestSpec());
       state.activeJob = queued.id;
       toast(
         queued.job_id
@@ -2269,8 +2278,12 @@ function runtimeDetails(runtime) {
     <dt>Entrypoint</dt><dd>${esc(runtime.entrypoint)}</dd>
     <dt>Runtime folder</dt><dd class="mono">${esc(runtime.folder)}</dd>
     <dt>Python</dt><dd class="mono">${esc(runtime.python)}</dd>
-    <dt>Mechanisms</dt><dd>${fmt(runtime.mechanism_count)} MOD files</dd>
-    <dt>Compiled library</dt><dd class="mono">${esc(runtime.libraries.join(", ") || "Unavailable")}</dd>
+    ${
+      runtime.point_model
+        ? ""
+        : `<dt>Mechanisms</dt><dd>${fmt(runtime.mechanism_count)} MOD files</dd>
+    <dt>Compiled library</dt><dd class="mono">${esc(runtime.libraries.join(", ") || "Unavailable")}</dd>`
+    }
   </dl>${source}`;
 }
 
@@ -2306,7 +2319,7 @@ function runtimeCatalog(inventory, token) {
   const entries = runtimes
     .map(
       (runtime) => `<div class="catalog-item">
-    <div class="catalog-entry"><strong>${esc(runtime.name)}</strong><p>${esc(runtime.entrypoint)} · ${fmt(runtime.mechanism_count)} MOD files</p></div>
+    <div class="catalog-entry"><strong>${esc(runtime.name)}</strong><p>${esc(runtime.entrypoint)}${runtime.point_model ? "" : ` · ${fmt(runtime.mechanism_count)} MOD files`}</p></div>
     <span class="pill ${runtime.available ? "ok" : "warn"}">${runtime.available ? "Ready" : "Unavailable"}</span>
     ${button("Inspect", `data-runtime="${esc(runtime.id)}" aria-pressed="${selected?.id === runtime.id}"`, "small")}</div>`,
     )
@@ -2354,7 +2367,7 @@ async function catalog(token) {
     : Object.entries(inventory.parameters)
         .map(
           ([key, param]) =>
-            `<label>${esc(param.name)}<input type="number" name="override-${key}" min="${param.min}" max="${param.max}"
+            `<label data-model-param="${key}">${esc(param.name)}<input type="number" name="override-${key}" min="${param.min}" max="${param.max}"
       step="any" value="${esc(current?.overrides?.[key])}" placeholder="Runtime default" ${editing ? "readonly" : ""}>
       <span class="notice">${esc(param.description)}</span></label>`,
         )
@@ -2434,6 +2447,24 @@ async function catalog(token) {
       </form>`,
       )}
     </div>${editing && !isDataset ? `<div class="catalog-runtime-detail">${panel("Runtime source", `<div class="panel-body">${runtimeDetails(runtime)}</div>`)}</div>` : ""}`;
+
+  if (!isDataset) {
+    const selector = $('#catalog-form select[name="runtime"]');
+    const showParameters = () => {
+      const selectedRuntime = selector
+        ? inventory.runtimes.find((item) => item.id === selector.value)
+        : runtime;
+      page.querySelectorAll("[data-model-param]").forEach((label) => {
+        const key = label.dataset.modelParam;
+        const input = label.querySelector("input");
+        label.hidden = !selectedRuntime?.parameters.includes(key);
+        input.disabled = label.hidden;
+        input.placeholder = selectedRuntime?.defaults[key] ?? "Runtime default";
+      });
+    };
+    if (selector) selector.onchange = showParameters;
+    showParameters();
+  }
 
   async function updated(message) {
     state.catalog = await api("/api/catalog");

@@ -6,7 +6,8 @@ from threading import RLock
 from uuid import uuid4
 
 from .catalog import Dataset, read_json, write
-from .model_parameters import PARAMETERS, validate_overrides
+from .model_parameters import PARAMETERS, runtime_parameters, validate_overrides
+from .point_models import POINT_MODELS
 
 
 DATA_KINDS = {
@@ -16,6 +17,7 @@ DATA_KINDS = {
 MODEL_NAMES = {
     "published": "ModelDB 241165 · cACint209",
     "downloaded": "Downloaded regional mechanisms",
+    **{key: model["name"] for key, model in POINT_MODELS.items()},
 }
 
 
@@ -43,6 +45,8 @@ class Registry:
             self.runtimes["downloaded"] = {
                 "name": MODEL_NAMES["downloaded"], "launcher": settings["custom_launcher"],
             }
+        self.runtimes.update({key: {"name": model["name"], "launcher": None}
+                              for key, model in POINT_MODELS.items()})
         self.runtimes.update({
             key: runtime for key, runtime in settings.get("model_runtimes", {}).items()
             if key not in MODEL_NAMES and runtime.get("launcher")
@@ -57,8 +61,9 @@ class Registry:
             },
             "models": {
                 key: {"id": key, "runtime": key, "name": runtime["name"],
-                      "revision": "241165" if key == "published" else "Host installation",
-                      "notes": "", "archived": False}
+                      "revision": "241165" if key == "published" else "Classic" if key in POINT_MODELS else "Host installation",
+                      "notes": ("Single-compartment baseline · " + POINT_MODELS[key]["solver"]
+                                if key in POINT_MODELS else ""), "archived": False}
                 for key, runtime in self.runtimes.items() if key in MODEL_NAMES
             },
         }
@@ -72,6 +77,9 @@ class Registry:
                        name=entry["name"], revision=entry["revision"])
 
     def runtime_files(self, key):
+        if key in POINT_MODELS:
+            root = Path(__file__).resolve().parent
+            return root, [root / name for name in ("point_models.py", "model_parameters.py")], []
         runtime = self.runtimes[key]
         launcher = Path(runtime["launcher"]) if runtime["launcher"] else None
         root = launcher.parent if launcher else self.engine / "vendor/aberra2018"
@@ -87,17 +95,21 @@ class Registry:
         if key not in self.runtimes:
             return False
         _, files, libraries = self.runtime_files(key)
-        return (self.engine / ".venv/bin/python").is_file() and bool(libraries) and all(
+        return (self.engine / ".venv/bin/python").is_file() and (key in POINT_MODELS or bool(libraries)) and all(
             file.is_file() for file in files
         )
 
     def runtime_summary(self, key):
         runtime = self.runtimes[key]
         root, files, libraries = self.runtime_files(key)
+        point = POINT_MODELS.get(key)
         return {
             "id": key, "name": runtime["name"], "available": self.available(key),
             "folder": str(root), "python": str(self.engine / ".venv/bin/python"),
-            "entrypoint": Path(runtime["launcher"]).name if runtime["launcher"] else "ModelDB HOC profile",
+            "entrypoint": point["solver"] if point else Path(runtime["launcher"]).name if runtime["launcher"] else "ModelDB HOC profile",
+            "point_model": point is not None,
+            "parameters": sorted(runtime_parameters(key)),
+            "defaults": point["parameters"] if point else {},
             "mechanism_count": sum(file.suffix == ".mod" for file in files),
             "libraries": [str(path.relative_to(root)) for path in libraries],
             "sources": [str(file.relative_to(root)) for file in files if file.is_file()],
@@ -116,7 +128,8 @@ class Registry:
         with self.lock:
             return {
                 "datasets": list(self.entries["datasets"].values()),
-                "models": [{**entry, "available": self.available(entry["runtime"])}
+                "models": [{**entry, "available": self.available(entry["runtime"]),
+                            "point_model": entry["runtime"] in POINT_MODELS}
                            for entry in self.entries["models"].values()],
                 "runtimes": [self.runtime_summary(key) for key in self.runtimes],
                 "parameters": PARAMETERS,
@@ -197,7 +210,7 @@ class Registry:
                     if not isinstance(runtime, str) or not self.available(runtime):
                         raise ValueError("Choose an installed model runtime")
                     existing["runtime"] = runtime
-                    existing["overrides"] = validate_overrides(body.get("overrides", {}))
+                    existing["overrides"] = validate_overrides(body.get("overrides", {}), runtime)
                     parent = body.get("parent")
                     if parent is not None:
                         if (not isinstance(parent, str) or parent not in self.entries["models"]

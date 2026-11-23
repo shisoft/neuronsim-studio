@@ -1208,7 +1208,8 @@ th[aria-sort] .cell-sort span {
   color: var(--accent);
 }
 #reset-cell-sort[hidden],
-#more[hidden] {
+#more[hidden],
+[data-model-param][hidden] {
   display: none;
 }
 .replay-controls {
