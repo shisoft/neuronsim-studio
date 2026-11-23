@@ -1174,18 +1174,18 @@ async function experiment(token) {
         spec.model,
       )}</select></label>
       <label>Compute threads<input id="f-threads" type="number" required value="${singleThread ? 1 : spec.threads}" min="1" max="${state.catalog.max_threads}" step="1" ${singleThread ? "readonly" : ""}></label>
-      ${
-        model.point_model
-          ? ""
-          : `<label class="wide-field">Target compartments per cell
-        <input id="f-compartments_per_cell" type="number" min="1" max="2147483647" step="1"
-          value="${esc(spec.compartments_per_cell ?? "")}" placeholder="Model default">
-        <small class="notice">Each cable section keeps at least one compartment and an odd count. Actual counts can vary by cell.</small></label>`
-      }
       ${numberField("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
       ${numberField("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
       ${l23 ? "" : numberField("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, 0.025) + numberField("pulse", "Pulse width (ms)", spec.pulse, 0.025, 1000, 0.025)}
       ${numberField("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
+      ${
+        model.point_model
+          ? ""
+          : `<label>Target compartments per cell
+        <input id="f-compartments_per_cell" type="number" min="1" max="2147483647" step="1"
+          value="${esc(spec.compartments_per_cell ?? "")}" placeholder="Model default">
+        <small class="notice">Each cable section keeps at least one compartment and an odd count. Actual counts can vary by cell.</small></label>`
+      }
       <div class="notice">0.025 ms timestep · 0.1 ms recordings${l23 ? " · 1 ms pulse at onset" : ""}${model.point_model ? " · Single compartment per cell" : ""}</div>
     </div>`,
     )}
