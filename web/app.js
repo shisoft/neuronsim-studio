@@ -1117,7 +1117,7 @@ function experimentCellPicker(spec, l23, branchProbes) {
     <dialog id="stimulus-map-dialog" class="stimulus-map-dialog" aria-labelledby="stimulus-map-title">
       <div class="panel-title"><h2 id="stimulus-map-title">Pick stimulus neurons</h2><div class="row">
         ${button("Reset view", 'type="button" id="reset-stimulus-map"', "small")}
-        ${button("Done", 'type="button" id="close-stimulus-map"', "small primary")}
+        ${button('Close <span aria-hidden="true">×</span>', 'type="button" id="close-stimulus-map"', "small primary")}
       </div></div>
       <div class="viz stimulus-map-stage"><canvas id="stimulus-map" tabindex="0" aria-label="Soma map of included cells" aria-describedby="stimulus-map-help"></canvas></div>
       <div class="viz-footer"><span id="stimulus-map-help">${l23 ? "Click a soma to choose it" : "Click a soma to toggle it"} · Drag to pan · Shift-drag to rotate · Scroll to zoom</span>
