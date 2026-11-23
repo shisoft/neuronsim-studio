@@ -24,7 +24,7 @@ const state = {
   drafts: {},
   runList: [],
   view: "",
-  modes: { explore: "network", replay: "network" },
+  exploreMode: "network",
   search: "",
   kind: "",
   order: "default",
@@ -247,7 +247,8 @@ function makeTransform(points) {
     span: Math.max(1, ...max.map((v, i) => v - min[i])),
   };
 }
-const viewMode = () => state.modes[state.view];
+const viewMode = () =>
+  state.view === "replay" ? "network" : state.exploreMode;
 
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
@@ -326,54 +327,34 @@ function drawMorph() {
       ctx.fill();
     }
   } else if (state.detail?.id === selected()) {
-    const cell = state.detail,
-      geometry = state.geometry,
-      values = state.frame?.branch;
+    const cell = state.detail;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    if (geometry?.length && values?.length === geometry.length) {
-      geometry.forEach((points, i) => {
-        ctx.strokeStyle = voltageColor(values[i]);
-        ctx.lineWidth = 1.25;
-        ctx.beginPath();
-        points.forEach((p, j) => {
-          const pt = project(p);
-          if (j) ctx.lineTo(...pt);
-          else ctx.moveTo(...pt);
-        });
-        ctx.stroke();
+    const points = cell.points.map(project);
+    for (const type of [2, 3, 4, 1]) {
+      ctx.strokeStyle = colors[type];
+      ctx.globalAlpha = type === 2 ? 0.51 : 0.81;
+      ctx.lineWidth = type === 2 ? 0.71 : 1.03;
+      ctx.beginPath();
+      cell.parents.forEach((parent, i) => {
+        if (parent >= 0 && cell.types[i] === type) {
+          ctx.moveTo(...points[parent]);
+          ctx.lineTo(...points[i]);
+        }
       });
-    } else {
-      const points = cell.points.map(project);
-      for (const type of [2, 3, 4, 1]) {
-        ctx.strokeStyle = colors[type];
-        ctx.globalAlpha = type === 2 ? 0.51 : 0.81;
-        ctx.lineWidth = type === 2 ? 0.71 : 1.03;
-        ctx.beginPath();
-        cell.parents.forEach((parent, i) => {
-          if (parent >= 0 && cell.types[i] === type) {
-            ctx.moveTo(...points[parent]);
-            ctx.lineTo(...points[i]);
-          }
-        });
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
+      ctx.stroke();
     }
+    ctx.globalAlpha = 1;
     const soma = cell.types.indexOf(1);
     if (soma >= 0) {
       const [x, y] = project(cell.points[soma]);
-      const cellIndex = state.voltageIndex?.[cell.id];
       ctx.shadowBlur = 14;
       ctx.shadowColor = "#8efddd";
-      ctx.fillStyle = state.frame
-        ? voltageColor(state.frame.soma[cellIndex])
-        : colors[1];
+      ctx.fillStyle = colors[1];
       ctx.beginPath();
       ctx.arc(x, y, 4.5, 0, 7);
       ctx.fill();
       ctx.shadowBlur = 0;
-      if (state.frame?.recentSpikes.has(cell.id)) spikeRing(x, y, 7);
     }
   }
   const suggested = 50 / scale,
@@ -399,10 +380,11 @@ function clearSomaPick() {
 }
 
 async function pickSoma(root, time) {
+  if (state.view === "replay") return choose(root);
   const previous = pendingSoma;
   clearSomaPick();
   if (previous?.root === root && time - previous.time <= somaDoubleClickMs) {
-    state.modes[state.view] = "cell";
+    state.exploreMode = "cell";
     state.zoom = 1;
     await choose(root);
     return;
@@ -542,15 +524,8 @@ function viewLegend(replay) {
         .join("") + selectedSoma
     );
   }
-  if (replay && state.geometry?.length)
-    return range("Membrane voltage") + spike;
-  const soma =
-    replay && Object.hasOwn(state.voltageIndex, selected())
-      ? range("Soma voltage")
-      : dot("Soma", replay ? voltageColor(undefined) : colors[1]);
   return (
-    soma +
-    (replay && Object.hasOwn(state.voltageIndex, selected()) ? spike : "") +
+    dot("Soma", colors[1]) +
     dot("Axon", colors[2]) +
     dot("Basal", colors[3]) +
     dot("Apical", colors[4])
@@ -560,20 +535,21 @@ function viz(replay = false) {
   const style =
     viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
   return panel(
-    "Morphology",
-    `<div class="viz"><canvas id="morph" tabindex="0" aria-label="Rotatable neuron morphology"></canvas><span class="viz-badge">${style}</span></div>
-    <div class="viz-footer"><span>${viewMode() === "network" ? "Click to select · Double-click for skeleton · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
+    replay ? "Soma map" : "Morphology",
+    `<div class="viz"><canvas id="morph" tabindex="0" aria-label="${replay ? "Rotatable soma map" : "Rotatable neuron morphology"}"></canvas>${replay ? "" : `<span class="viz-badge">${style}</span>`}</div>
+    <div class="viz-footer"><span>${replay ? "Click to select · Drag to rotate" : viewMode() === "network" ? "Click to select · Double-click for skeleton · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
     <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div></div>`,
-    `<div class="row">${button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
+    `<div class="row">${replay ? "" : button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
   );
 }
 function hookViz() {
   attachMorph();
-  $("#mode").onclick = () => {
-    state.modes[state.view] = viewMode() === "cell" ? "network" : "cell";
-    state.zoom = 1;
-    render();
-  };
+  if ($("#mode"))
+    $("#mode").onclick = () => {
+      state.exploreMode = viewMode() === "cell" ? "network" : "cell";
+      state.zoom = 1;
+      render();
+    };
   $("#reset").onclick = () => {
     state.yaw = -0.17;
     state.pitch = 0.12;
@@ -1580,12 +1556,10 @@ function connectPlayback(primaryId, info, token, afterDraw) {
   };
   async function get(t, count = 1, step = 1) {
     const query = new URLSearchParams({ t, count, step });
-    if (viewMode() === "cell") query.set("cell", selected());
     const result = await api(resultUrl(primaryId, "frames") + "?" + query);
     return result.times.map((time, i) => ({
       time,
       soma: result.soma[i],
-      branch: result.branch?.[i],
       recentSpikes: new Set(result.recent_spikes[i]),
     }));
   }
@@ -1675,18 +1649,16 @@ async function replay(token) {
   const info = await api(resultUrl(id, "overview"));
   if (token !== epoch) return;
   if (!info.ids.includes(selected()) && state.replaySeen !== id) {
-    state.selected[state.dataset] = info.branches[0] || info.ids[0];
+    state.selected[state.dataset] = info.ids[0];
   }
   state.replaySeen = id;
   const root = selected();
-  const [detail, trace, geometry] = await Promise.all([
+  const [detail, trace] = await Promise.all([
     api(cellUrl(root)),
     api(resultUrl(id, "trace") + "?cell=" + root),
-    api(resultUrl(id, "geometry") + "?cell=" + root),
   ]);
   if (token !== epoch) return;
   state.detail = detail;
-  state.geometry = geometry;
   state.frame = null;
   state.voltageIndex = Object.fromEntries(
     info.ids.map((value, i) => [value, i]),
@@ -1707,13 +1679,15 @@ async function replay(token) {
       '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster"></canvas>',
       '<span class="muted mono">Click a spike to inspect</span>',
     )}
-    ${panel("Soma voltage", '<canvas id="trace" class="chart" aria-label="Recorded soma voltage"></canvas>')}
+    ${panel(
+      `Soma voltage <span class="trace-root mono muted">${esc(root)}</span>`,
+      `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}"></canvas>`,
+    )}
     </div><div class="stack">${panel(
       "Recording",
       `<div class="panel-body">
       <div class="kicker">Selected cell</div><div class="mono meta-id">${root}</div>
-      <div class="pillrow"><span class="pill ${trace.recorded ? "ok" : "warn"}">${trace.recorded ? "Soma recorded" : "Soma unavailable"}</span>
-      <span class="pill ${geometry.length ? "ok" : ""}">${geometry.length ? "Branch voltage recorded" : "Skeleton geometry"}</span></div>
+      <div class="pillrow"><span class="pill ${trace.recorded ? "ok" : "warn"}">${trace.recorded ? "Soma recorded" : "Soma unavailable"}</span></div>
       <p class="notice">${trace.recorded ? `${fmt(trace.spikes.length)} recorded spikes · ${fmt(info.samples)} time samples` : "This cell has no voltage trace in the selected run."}</p>
       <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Run settings")}
       ${info.branches.length ? link("branch_recordings.npz", "Branch NPZ") : ""}
@@ -2183,10 +2157,7 @@ async function render() {
     if (current !== "catalog") await loadDataset();
     if (token !== epoch) return;
     state.view = current;
-    if (current === "explore") {
-      state.frame = null;
-      state.geometry = null;
-    }
+    if (current === "explore") state.frame = null;
     const label = current[0].toUpperCase() + current.slice(1);
     $("#location").textContent = label;
     document.title = label + " · NeuronSim Studio";

@@ -279,6 +279,10 @@ main {
   font-weight: 680;
   margin: 0;
 }
+.trace-root {
+  display: inline-block;
+  margin-inline-start: 0.55rem;
+}
 .panel-body {
   padding: 15px;
 }
