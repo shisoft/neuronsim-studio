@@ -1524,16 +1524,16 @@ function statePill(s) {
 async function listRuns() {
   state.runList = await api("/api/runs");
 }
-function runRows(list) {
+function runRows(list, selectedId) {
   return (
     list
       .map(
         (
           run,
-        ) => `<div class="job"><div><strong class="job-name">${esc(run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
+        ) => `<div class="job${run.id === selectedId ? " is-selected" : ""}"><div><strong class="job-name">${esc(run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
     <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms simulated${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}${wallTime(run) ? ` · ${esc(wallTime(run))}` : ""}</small>
     ${run.experiment.compartments_per_cell ? `<small>${fmt(run.experiment.compartments_per_cell)} compartments/cell requested${run.compartment_counts ? ` · ${esc(compartmentUsage(run))}` : ""}</small>` : ""}</div>
-    ${statePill(run)}<div class="actions">${button("Logs", `data-logs="${run.id}"`, "small")}
+    ${statePill(run)}<div class="actions">${button("Logs", `data-logs="${run.id}" aria-pressed="${run.id === selectedId}" aria-controls="run-log-pane"`, "small")}
     ${button("Duplicate", `data-duplicate="${run.id}"`, "small")}
     ${
       run.state === "COMPLETED"
@@ -1589,16 +1589,21 @@ async function runs(token) {
   const visible = () =>
     state.runList.filter((run) => run.experiment.dataset === state.dataset);
   let list = visible();
-  const current = list.find((run) => run.id === state.activeJob);
-  let rowMarkup = runRows(list);
+  const current =
+    list.find((run) => run.id === state.activeJob) ||
+    list.find((run) => activeStates.has(run.state)) ||
+    list[0];
+  state.activeJob = current?.id;
+  let rowMarkup = runRows(list, current?.id);
   page.innerHTML =
     header(
       "Runs",
       `${data().name} · ${state.catalog.scheduler === "slurm" ? "Slurm scheduler" : "Local scheduler"}`,
       button("New experiment", 'id="new-run"', "primary"),
     ) +
-    `<div class="stack">${panel("Experiments", `<div id="run-rows">${rowMarkup}</div>`)}
-    ${
+    `<div class="stack"><div class="runs-workspace">
+    ${panel("Experiments", `<div id="run-rows" tabindex="0" aria-label="Experiments list">${rowMarkup}</div>`)}
+    <div id="run-log-pane">${
       current
         ? panel(
             `Job log · ${current.job_id ? "Slurm #" + esc(current.job_id) : current.id.slice(0, 8)}`,
@@ -1614,8 +1619,12 @@ async function runs(token) {
               "small",
             ),
           )
-        : ""
+        : panel(
+            "Job log",
+            '<div class="empty">Submit an experiment to see its log.</div>',
+          )
     }
+    </div></div>
     ${panel(
       "Saved reference runs",
       `<div id="reference-runs" class="panel-body references">${
@@ -1638,6 +1647,12 @@ async function runs(token) {
   };
 
   const rowContainer = $("#run-rows");
+  const scrollPositions = (state.runScroll ||= {});
+  const dataset = state.dataset;
+  rowContainer.scrollTop = scrollPositions[dataset] || 0;
+  rowContainer.onscroll = () => {
+    scrollPositions[dataset] = rowContainer.scrollTop;
+  };
   rowContainer.onclick = handle(async (event) => {
     const control = event.target.closest("button");
     if (!control) return;
@@ -1646,10 +1661,18 @@ async function runs(token) {
       replayRun(replay);
     } else if (logs) {
       if (state.activeJob !== logs) {
+        scrollPositions[dataset] = rowContainer.scrollTop;
         state.activeJob = logs;
         await render();
       }
-      $("#job-log")?.scrollIntoView({ block: "nearest" });
+      if (state.activeJob === logs) {
+        if (matchMedia("(max-width: 1050px)").matches)
+          $("#run-log-pane")?.scrollIntoView({ block: "start" });
+        else
+          $("#run-rows [data-logs][aria-pressed=true]")?.focus({
+            preventScroll: true,
+          });
+      }
     } else if (duplicate) {
       const run = list.find((item) => item.id === duplicate);
       const copy = structuredClone(run.experiment);
@@ -1688,7 +1711,7 @@ async function runs(token) {
       if (token !== epoch || version !== refreshVersion) return;
       state.runList = updatedRuns;
       list = visible();
-      const updated = runRows(list);
+      const updated = runRows(list, current?.id);
       if (updated !== rowMarkup) {
         rowContainer.innerHTML = updated;
         rowMarkup = updated;
