@@ -610,6 +610,10 @@ input[type="range"] {
   height: 170px;
   cursor: crosshair;
 }
+.chart-zoom {
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .time {
   color: var(--accent);
   min-width: 92px;

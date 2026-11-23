@@ -123,7 +123,7 @@ def make_handler(settings):
                     if operation == "overview":
                         return self.send_json(rec.overview())
                     if operation == "trace":
-                        return self.send_json(rec.trace(root))
+                        return self.send_json(rec.trace(root, full=query.get("full") == "1"))
                     if operation == "frames":
                         count = max(1, min(100, int(query.get("count", 1))))
                         step = max(1, min(500, int(query.get("step", 1))))

@@ -1418,12 +1418,53 @@ function stopReplay() {
   clearTimeout(frameTimer);
   if ($("#play")) $("#play").textContent = "Play";
 }
-function paintTrace(canvas, traces, duration, time) {
+const plotLeft = 44;
+const plotWidth = (width) => Math.max(1, width - plotLeft - 15);
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+function drawTimeAxis({ ctx, w, h }, window, top) {
+  const width = plotWidth(w);
+  const span = window.end - window.start;
+  const x = (time) => plotLeft + ((time - window.start) / span) * width;
+  const tickSize = span / Math.max(2, Math.floor(width / 80));
+  const power = 10 ** Math.floor(Math.log10(tickSize));
+  const interval = [1, 2, 5, 10].find((n) => n * power >= tickSize) * power;
+  ctx.font = "11px monospace";
+  ctx.strokeStyle = "#2e435a";
+  ctx.fillStyle = "#a1b1c5";
+  ctx.lineWidth = 1;
+  ctx.textAlign = "center";
+  for (
+    let tick = Math.ceil(window.start / interval);
+    tick * interval <= window.end;
+    tick++
+  ) {
+    const time = tick * interval;
+    const px = x(time);
+    const label = fmt(time) + " ms";
+    const half = ctx.measureText(label).width / 2;
+    ctx.beginPath();
+    ctx.moveTo(px, top);
+    ctx.lineTo(px, h - 22);
+    ctx.stroke();
+    ctx.fillText(label, clamp(px, half + 3, w - half - 3), h - 6);
+  }
+  ctx.textAlign = "left";
+  return x;
+}
+
+function paintTrace(
+  canvas,
+  traces,
+  duration,
+  time,
+  window = { start: 0, end: duration },
+) {
   if (!canvas?.isConnected) return;
   const surface = canvasSize(canvas);
   if (!surface) return;
-  const { ctx, w, h } = surface,
-    x = (t) => 44 + (t / duration) * (w - 59);
+  const { ctx, w, h } = surface;
+  const x = drawTimeAxis(surface, window, 12);
   const voltages = traces.filter((d) => d?.recorded);
   const low = Math.min(-80, ...voltages.flatMap((d) => d.v)),
     high = Math.max(30, ...voltages.flatMap((d) => d.v));
@@ -1440,21 +1481,23 @@ function paintTrace(canvas, traces, duration, time) {
     ctx.fillText(v + "", 12, y(v) + 4);
   }
   ctx.fillText("mV", 12, 13);
-  ctx.fillText("0", 43, h - 5);
-  ctx.fillText(duration + " ms", w - 64, h - 5);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plotLeft, 12, plotWidth(w), h - 34);
+  ctx.clip();
   traces.forEach((d, i) => {
     if (!d?.recorded) return;
     ctx.strokeStyle = i ? "#c3a4ff" : "#61e4c3";
     ctx.lineWidth = 1.35;
     ctx.beginPath();
-    let started = false;
-    for (let j = 0; j < d.t.length && d.t[j] <= duration; j++) {
+    const first = d.t.findIndex((t) => t >= window.start);
+    if (first < 0) return;
+    const start = Math.max(0, first - 1);
+    for (let j = start; j < d.t.length; j++) {
       const p = [x(d.t[j]), y(d.v[j])];
-      if (started) ctx.lineTo(...p);
-      else {
-        ctx.moveTo(...p);
-        started = true;
-      }
+      if (j === start) ctx.moveTo(...p);
+      else ctx.lineTo(...p);
+      if (d.t[j] >= window.end) break;
     }
     ctx.stroke();
   });
@@ -1468,25 +1511,30 @@ function paintTrace(canvas, traces, duration, time) {
   ctx.moveTo(x(time), 12);
   ctx.lineTo(x(time), h - 22);
   ctx.stroke();
+  ctx.restore();
 }
-function paintRaster(info, time) {
+function paintRaster(info, time, window) {
   const canvas = $("#raster");
   if (!canvas) return;
   const surface = canvasSize(canvas);
   if (!surface) return;
-  const { ctx, w, h } = surface,
-    x = (t) => 40 + (t / info.duration) * (w - 55),
-    y = (i) => h - 19 - (i / Math.max(1, info.ids.length - 1)) * (h - 35);
+  const { ctx, w, h } = surface;
+  const y = (i) => h - 24 - (i / Math.max(1, info.ids.length - 1)) * (h - 40);
   ctx.fillStyle = "#0f1927";
   ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = "#8195ac";
-  ctx.font = "11px monospace";
+  const x = drawTimeAxis(surface, window, 15);
   ctx.fillText("Cell", 9, 14);
-  ctx.fillText("0", 39, h - 4);
-  ctx.fillText(info.duration + " ms", w - 66, h - 4);
   ctx.strokeStyle = "#2e435a";
-  ctx.strokeRect(40, 15, w - 55, h - 34);
+  ctx.strokeRect(plotLeft, 15, plotWidth(w), h - 37);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plotLeft, 15, plotWidth(w) + 1, h - 37);
+  ctx.clip();
+  const visible = [];
   for (const [t, root] of info.events) {
+    if (t < window.start) continue;
+    if (t > window.end) break;
+    visible.push([t, root]);
     ctx.fillStyle = root === selected() ? "#ffd38f" : "#78cdff99";
     ctx.fillRect(
       x(t),
@@ -1498,14 +1546,15 @@ function paintRaster(info, time) {
   ctx.strokeStyle = "#f7c477";
   ctx.beginPath();
   ctx.moveTo(x(time), 14);
-  ctx.lineTo(x(time), h - 19);
+  ctx.lineTo(x(time), h - 22);
   ctx.stroke();
+  ctx.restore();
   canvas.onclick = handle(async (e) => {
     const px = e.offsetX,
       py = e.offsetY;
     let best = 12,
       event = null;
-    for (const [t, id] of info.events) {
+    for (const [t, id] of visible) {
       const distance = Math.hypot(px - x(t), py - y(state.voltageIndex[id]));
       if (distance < best) {
         best = distance;
@@ -1517,13 +1566,79 @@ function paintRaster(info, time) {
       await choose(event[1]);
     } else if (state.setReplayTime)
       state.setReplayTime(
-        Math.max(
-          0,
-          Math.min(info.duration, ((px - 40) / (w - 55)) * info.duration),
-        ),
+        window.start +
+          clamp((px - plotLeft) / plotWidth(w), 0, 1) *
+            (window.end - window.start),
       );
   });
 }
+
+function connectTimeZoom(id, info, redraw) {
+  const duration = info.duration;
+  if (state.replayWindow?.id !== id)
+    state.replayWindow = { id, start: 0, end: duration };
+  const range = state.replayWindow;
+  const minSpan = Math.min(
+    duration,
+    (20 * duration) / Math.max(1, info.samples - 1),
+  );
+  const update = () => {
+    const span = range.end - range.start;
+    const scale = duration / span;
+    $("#chart-scale").textContent =
+      `${fmt(range.start)}–${fmt(range.end)} ms · ${scale.toFixed(1)}×`;
+    $("#chart-zoom-in").disabled = span <= minSpan + 1e-9;
+    $("#chart-zoom-out").disabled = span >= duration - 1e-9;
+    $("#chart-zoom-reset").disabled = $("#chart-zoom-out").disabled;
+    redraw(range);
+  };
+  const zoom = (factor, anchor) => {
+    const span = range.end - range.start;
+    const next = clamp(span * factor, minSpan, duration);
+    if (Math.abs(next - span) < 1e-9) return false;
+    range.start = clamp(
+      range.start + (span - next) * anchor,
+      0,
+      duration - next,
+    );
+    range.end = range.start + next;
+    update();
+    return true;
+  };
+  for (const canvas of [$("#raster"), $("#trace")]) {
+    canvas.addEventListener(
+      "wheel",
+      (event) => {
+        if (!event.deltaY || event.ctrlKey || event.metaKey) return;
+        const anchor = clamp(
+          (event.offsetX - plotLeft) / plotWidth(canvas.clientWidth),
+          0,
+          1,
+        );
+        const pixels =
+          event.deltaY *
+          (event.deltaMode === 1
+            ? 16
+            : event.deltaMode === 2
+              ? canvas.clientHeight
+              : 1);
+        if (zoom(Math.exp(clamp(pixels, -500, 500) * 0.004), anchor))
+          event.preventDefault();
+      },
+      { passive: false },
+    );
+  }
+  $("#chart-zoom-in").onclick = () => zoom(0.5, 0.5);
+  $("#chart-zoom-out").onclick = () => zoom(2, 0.5);
+  $("#chart-zoom-reset").onclick = () => {
+    range.start = 0;
+    range.end = duration;
+    update();
+  };
+  update();
+  return () => redraw(range);
+}
+
 function playbackControls(duration) {
   return `<div class="transport">${button("Play", 'id="play"', "small")}${button("− frame", 'id="back"', "small")}${button("+ frame", 'id="forward"', "small")}
     <input id="scrub" aria-label="Replay time" type="range" min="0" max="${duration}" step=".1" value="${state.time}">
@@ -1655,7 +1770,7 @@ async function replay(token) {
   const root = selected();
   const [detail, trace] = await Promise.all([
     api(cellUrl(root)),
-    api(resultUrl(id, "trace") + "?cell=" + root),
+    api(resultUrl(id, "trace") + "?cell=" + root + "&full=1"),
   ]);
   if (token !== epoch) return;
   state.detail = detail;
@@ -1676,12 +1791,17 @@ async function replay(token) {
     ${viz(true)}${panel("Playback", playbackControls(info.duration))}
     ${panel(
       "Spike raster",
-      '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster"></canvas>',
-      '<span class="muted mono">Click a spike to inspect</span>',
+      '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster" title="Scroll to zoom · Click a spike to inspect"></canvas>',
+      `<div class="chart-zoom row" role="group" aria-label="Shared chart time zoom">
+        <output id="chart-scale" class="mono muted" aria-label="Visible time range and zoom"></output>
+        ${button("−", 'id="chart-zoom-out" aria-label="Zoom out"', "small")}
+        ${button("+", 'id="chart-zoom-in" aria-label="Zoom in"', "small")}
+        ${button("Reset zoom", 'id="chart-zoom-reset"', "small")}
+      </div>`,
     )}
     ${panel(
       `Soma voltage <span class="trace-root mono muted">${esc(root)}</span>`,
-      `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}"></canvas>`,
+      `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}" title="Scroll to zoom the shared time axis"></canvas>`,
     )}
     </div><div class="stack">${panel(
       "Recording",
@@ -1701,10 +1821,13 @@ async function replay(token) {
   hookViz();
   connectCellPanel();
   hookSelects();
+  const redrawCharts = connectTimeZoom(id, info, (range) => {
+    paintRaster(info, state.time, range);
+    paintTrace($("#trace"), [trace], info.duration, state.time, range);
+  });
   connectPlayback(id, info, token, () => {
     drawMorph();
-    paintRaster(info, state.time);
-    paintTrace($("#trace"), [trace], info.duration, state.time);
+    redrawCharts();
   });
 }
 async function compare(token) {

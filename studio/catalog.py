@@ -154,13 +154,13 @@ class Recording:
                 "events": events[::step], "events_decimated": step > 1,
                 "branches": self.branches[0]["roots"] if self.branches else []}
 
-    def trace(self, root):
+    def trace(self, root, full=False):
         if root not in self.index:
             return {"recorded": False}
-        stride = max(1, len(self.t) // 1600)
+        stride = 1 if full else max(1, len(self.t) // 1600)
         data = self.v[self.index[root]]
         # Keep extrema from each interval so brief peaks remain visible.
-        use = sorted({0, len(self.t)-1} | {
+        use = slice(None) if stride == 1 else sorted({0, len(self.t)-1} | {
             offset + int(index)
             for offset in range(0, len(data), stride)
             for index in (data[offset:offset+stride].argmin(), data[offset:offset+stride].argmax())
