@@ -29,7 +29,9 @@ Use the Python environment from a NeuronSim checkout with NumPy and NEURON insta
 
 Open `http://127.0.0.1:8767`. With the original local checkout layout, Studio discovers the two datasets and four saved references automatically. Local jobs run one at a time. To use Slurm or change file paths, set `NEURONSIM_STUDIO_CONFIG` to a JSON configuration file based on [the example](docs/studio.example.json). Start the server on the Slurm node and reach it through an SSH loopback tunnel.
 
-The current browser workflow supports the Minnie column and L2/3 archive with the published and downloaded profiles. It records population soma voltage and spikes. Minnie also supports selected branch-voltage probes. The Web UI submits single-process threaded jobs; the Slurm CLI still supports pre-sharded MPI Minnie runs. The current server binds to loopback for development and assumes a trusted local user.
+The current browser workflow supports the Minnie column and L2/3 archive with the published and downloaded profiles. It records population soma voltage and spikes. For Minnie, choose up to eight individual branch probes or enable **Record branch voltage for every simulated cell** for runs up to 25 ms. The Web UI submits single-process threaded jobs; the Slurm CLI still supports pre-sharded MPI Minnie runs. The current server binds to loopback for development and assumes a trusted local user.
+
+Replay opens in **Soma map** and marks cells that spiked in the last simulated millisecond. A full branch recording also offers **Column branches**, which displays up to eight sampled segments per cell. Double-click a soma or switch to **Cell skeleton** to inspect every recorded segment of one cell. The downloadable branch index gives the time axis and each cell’s half-open row range in the voltage NPY. Within that range, rows follow the order in the selected cell’s branch geometry download.
 
 The downloaded model uses the existing `rerun.py` adapter alongside its compiled mechanism library and `cell_no_field.py`. Configure that path on each host. For a published-only workspace, leave `custom_launcher` unset.
 

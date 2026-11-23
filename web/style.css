@@ -445,6 +445,10 @@ main {
   background: transparent;
   border: 1px solid #fff;
 }
+.key .legend-spike::before {
+  background: transparent;
+  border: 1px solid #fff0b7;
+}
 .filters {
   display: flex;
   gap: 8px;

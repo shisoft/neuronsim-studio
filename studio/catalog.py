@@ -130,21 +130,63 @@ class Recording:
         file = self.folder / "branch_recordings.npz"
         if not file.is_file():
             return None
-        parent = self.folder.parent
-        geometry = read_json(parent / "branch_geometry.json")
+        geometry = read_json(self.folder.parent / "branch_geometry.json")
         with np.load(file, allow_pickle=False) as archive:
             return geometry, archive["segment_mv"]
 
+    @cached_property
+    def branch_ranges(self):
+        index = self.folder / "branch_index.json"
+        return read_json(index)["row_ranges"] if index.is_file() else {}
+
+    @cached_property
+    def branch_voltage(self):
+        return np.load(self.folder / "branch_voltage.npy", mmap_mode="r", allow_pickle=False)
+
+    def branch_rows(self, root):
+        if root in self.branch_ranges:
+            return read_json(self.folder.parent / "branch_geometry" / f"{root}.json")["rows"]
+        if self.branches:
+            return [row for row in self.branches[0]["rows"] if row["root_id"] == root]
+        return []
+
+    @cached_property
+    def population_branches(self):
+        """Sample display geometry uniformly in recorded row order within each cell."""
+        indices, lines = [], []
+        for root, (start, stop) in self.branch_ranges.items():
+            rows = self.branch_rows(root)
+            for row in np.linspace(0, stop - start - 1, min(stop - start, 8), dtype=int):
+                points = rows[row]["points_um"]
+                indices.append(start + row)
+                lines.append([points[0], points[-1]])
+        return np.asarray(indices, dtype=int), lines
+
+    @cached_property
+    def spike_events(self):
+        return sorted((time, root) for root, times in self.events.items() for time in times)
+
+    @cached_property
+    def spike_times(self):
+        return np.asarray([time for time, _ in self.spike_events])
+
     def overview(self):
         cap = 35000
-        events = [(time, root) for root, times in self.events.items() for time in times]
+        events = self.spike_events
         step = max(1, (len(events) + cap - 1) // cap)
         stimulus = self.summary.get("stimulus", {})
+        if self.branch_ranges:
+            branch_roots, branch_format = list(self.branch_ranges), "npy"
+        elif self.branches:
+            branch_roots, branch_format = self.branches[0]["roots"], "npz"
+        else:
+            branch_roots, branch_format = [], None
         return {"ids": self.ids, "duration": float(self.t[-1]), "samples": len(self.t), "stimulus": stimulus,
                 "counts": {root: len(self.events.get(root, ())) for root in self.ids},
                 "first": {root: times[0] for root, times in self.events.items() if times},
                 "events": events[::step], "events_decimated": step > 1,
-                "branches": self.branches[0]["roots"] if self.branches else []}
+                "branches": branch_roots, "branch_format": branch_format,
+                "branch_segments": self.summary.get("branch_recording", {}).get("segments")}
 
     def trace(self, root):
         if root not in self.index:
@@ -160,15 +202,30 @@ class Recording:
         return {"recorded": True, "t": self.t[use].round(5).tolist(),
                 "v": data[use].round(3).tolist(), "spikes": list(self.events.get(root, ()))}
 
-    def frames(self, time, root, count=1, step=1):
+    def frames(self, time, root, count=1, step=1, population=False):
         start = min(max(0, int(np.searchsorted(self.t, time, side="left"))), len(self.t)-1)
         indices = np.minimum(start + np.arange(count) * step, len(self.t)-1)
-        result = {"times": self.t[indices].round(5).tolist(),
-                  "soma": self.v[:, indices].T.round(2).tolist()}
-        if self.branches and root in self.branches[0]["roots"]:
+        times = self.t[indices]
+        starts = self.spike_times.searchsorted(times - 1)
+        stops = self.spike_times.searchsorted(times + 1e-9, side="right")
+        result = {"times": times.round(5).tolist(),
+                  "soma": self.v[:, indices].T.round(2).tolist(),
+                  "recent_spikes": [list(dict.fromkeys(root for _, root in self.spike_events[a:b]))
+                                    for a, b in zip(starts, stops, strict=True)]}
+        if population and self.branch_ranges:
+            selected, _ = self.population_branches
+            values = self.branch_voltage[np.ix_(selected, indices)]
+        elif root in self.branch_ranges:
+            start_row, end_row = self.branch_ranges[root]
+            values = self.branch_voltage[start_row:end_row, indices]
+        elif self.branches and root in self.branches[0]["roots"]:
             geometry, voltage = self.branches
             selected = [i for i, row in enumerate(geometry["rows"]) if row["root_id"] == root]
-            result["branch"] = voltage[np.ix_(selected, indices)].T.round(2).tolist()
+            values = voltage[np.ix_(selected, indices)]
+        else:
+            values = None
+        if values is not None:
+            result["branch"] = values.T.astype(float).round(2).tolist()
         return result
 
 

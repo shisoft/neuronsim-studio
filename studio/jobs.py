@@ -71,7 +71,9 @@ class Jobs:
             ("stimulate", "targets", 1),
             ("branches", "branch probes", int(data.minnie)),
         ):
-            if len(spec[group]) != count:
+            if group == "branches" and spec["record_all_branches"]:
+                changes.append("all branches")
+            elif len(spec[group]) != count:
                 changes.append(f"{len(spec[group])} {label}")
         return " · ".join([data.name, *(changes or ["Default settings"])])
 
@@ -93,6 +95,9 @@ class Jobs:
                 raise ValueError(f"{name} contains duplicate cell IDs")
             groups[name] = ids
         roots = set(groups["simulate"])
+        record_all = spec.get("record_all_branches", False)
+        if not isinstance(record_all, bool) or (record_all and not data.minnie):
+            raise ValueError("Recording all branches is available for Minnie experiments")
         if not roots or any(not data.cells[root]["eligible"] for root in roots):
             raise ValueError("Select at least one usable simulation cell")
         if not groups["stimulate"] or not set(groups["stimulate"] + groups["branches"]).issubset(roots):
@@ -103,6 +108,8 @@ class Jobs:
         model_entry, _ = self.registry.model(model)
         defaults = self.defaults(data.kind)
         duration = bounded(spec.get("duration"), 1, 1000, "Duration")
+        if record_all and duration > 25:
+            raise ValueError("Recording every branch supports up to 25 ms per run")
         if abs(round(duration * 10) - duration * 10) > 1e-9:
             raise ValueError("Duration must align with the 0.1 ms recording grid")
         max_threads = defaults["threads"]
@@ -120,6 +127,7 @@ class Jobs:
         if len(name) > 80 or (name and not name.isprintable()):
             raise ValueError("Job name must be printable and at most 80 characters")
         resolved = {"dataset": key, "model": model, **groups, "duration": duration,
+                    "record_all_branches": record_all,
                     "onset": onset, "pulse": pulse, "threads": int(threads),
                     "amplitude": bounded(spec.get("amplitude"), -5, 5, "Current"),
                     "weight": bounded(spec.get("weight"), 0, 1, "Synaptic conductance")}

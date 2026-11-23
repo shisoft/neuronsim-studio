@@ -116,7 +116,8 @@ def make_handler(settings):
                     if operation == "manifest.json":
                         return self.file(jobs.base(key) / operation, True)
                     output = folder(key)
-                    if operation in ("recordings.npz", "summary.json", "branch_recordings.npz"):
+                    if operation in ("recordings.npz", "summary.json", "branch_recordings.npz",
+                                     "branch_voltage.npy", "branch_index.json"):
                         return self.file(output / operation, True)
                     rec = recording(str(output))
                     root = query.get("cell", "")
@@ -127,10 +128,17 @@ def make_handler(settings):
                     if operation == "frames":
                         count = max(1, min(100, int(query.get("count", 1))))
                         step = max(1, min(500, int(query.get("step", 1))))
-                        return self.send_json(rec.frames(float(query.get("t", 0)), root, count, step))
+                        population = query.get("population") == "1"
+                        return self.send_json(rec.frames(float(query.get("t", 0)), root,
+                                                         min(count, 12) if population else count,
+                                                         step, population))
                     if operation == "geometry":
-                        lines = rec.branches[0]["rows"] if rec.branches else []
-                        return self.send_json([row["points_um"] for row in lines if row["root_id"] == root])
+                        rows = rec.branch_rows(root)
+                        if query.get("format") == "rows":
+                            return self.send_json(rows)
+                        return self.send_json([row["points_um"] for row in rows])
+                    if operation == "population-geometry":
+                        return self.send_json(rec.population_branches[1])
                 raise KeyError("Resource unavailable")
             except KeyError as error:
                 self.send_json({"error": str(error).strip("'")}, 404)
