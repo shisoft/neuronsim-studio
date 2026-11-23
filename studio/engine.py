@@ -1,7 +1,6 @@
 """Run a resolved Studio experiment using the installed NeuronSim engine."""
 import argparse
 from dataclasses import replace
-from functools import partial
 import hashlib
 import csv
 import importlib.util
@@ -23,48 +22,6 @@ def subset_csv(source, target, include):
         writer = csv.DictWriter(out, fieldnames=reader.fieldnames)
         writer.writeheader()
         writer.writerows(row for row in reader if include(row))
-
-
-class FullBranchRecording:
-    """Keep native recorders and save their geometry and samples in cell order."""
-
-    def __init__(self, cells, roots, sections, output, recorder):
-        geometry_dir = output.with_suffix("")
-        geometry_dir.mkdir()
-        self.owners = []
-        self.vectors = []
-        self.ranges = {}
-        print(f"Preparing branch voltage recording for {len(roots)} cells", flush=True)
-        for i, root in enumerate(roots, 1):
-            cell = recorder(cells, [root], sections, geometry_dir / f"{root}.json")
-            start = len(self.vectors)
-            self.owners.extend(cell.owners)
-            self.vectors.extend(cell.vectors)
-            self.ranges[root] = [start, len(self.vectors)]
-            if i % 250 == 0 or i == len(roots):
-                print(f"Prepared branch voltage recording for {i}/{len(roots)} cells", flush=True)
-
-    def save(self, destination, times, stride):
-        import numpy as np
-
-        size = len(self.vectors)
-        print(f"Saving branch voltages for {size:,} segments", flush=True)
-        values = np.lib.format.open_memmap(
-            destination / "branch_voltage.npy", mode="w+", dtype=np.float32,
-            shape=(size, len(times)),
-        )
-        batch_size = 2048
-        for start in range(0, size, batch_size):
-            batch = np.array([
-                np.asarray(vector)[::stride] for vector in self.vectors[start:start + batch_size]
-            ], dtype=np.float32)
-            if batch.shape[1:] != (len(times),) or not np.isfinite(batch).all():
-                raise RuntimeError("Invalid branch voltage recording")
-            values[start:start + len(batch)] = batch
-        values.flush()
-        index = {"units": "mV", "time_ms": times.tolist(), "row_ranges": self.ranges}
-        (destination / "branch_index.json").write_text(json.dumps(index) + "\n")
-        return {"segments": size, "samples": int(values.size), "storage_dtype": "float32"}
 
 
 def run(manifest, output, threads):
@@ -148,8 +105,7 @@ def run(manifest, output, threads):
         stimulus = inputs / "stimulus.json"
         stimulus.write_text(json.dumps({"stimulus": {"cells": spec["stimulate"]}}))
         branch = inputs / "branch_roots.json"
-        branch_roots = spec["simulate"] if spec.get("record_all_branches") else spec["branches"]
-        branch.write_text(json.dumps(branch_roots))
+        branch.write_text(json.dumps(spec["branches"]))
         settings = replace(preset, contact_conductance_us=spec["weight"])
         network.PARAMETERS = simulation.PARAMETERS = settings
         simulation.make_protocols = lambda _args, cells: [
@@ -160,18 +116,7 @@ def run(manifest, output, threads):
                            "--output", str(output), "--duration-ms", str(spec["duration"]),
                            "--threads", str(threads), "--stimulus-reference", str(stimulus),
                            "--branch-roots", str(branch), "--inhibition"])
-        if spec.get("record_all_branches"):
-            from neuronsim import recording
-
-            original = recording.BranchRecording
-            # The simulator imports its recorder inside run().
-            recording.BranchRecording = partial(FullBranchRecording, recorder=original)
-            try:
-                simulation.run(args)
-            finally:
-                recording.BranchRecording = original
-        else:
-            simulation.run(args)
+        simulation.run(args)
     if custom:
         custom.annotate(output)
     summary_path = output / "long_protocol/summary.json"

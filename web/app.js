@@ -205,7 +205,6 @@ function defaultDraft() {
     simulate: roots,
     stimulate: roots.slice(0, 1),
     branches: minnie ? roots.slice(0, 1) : [],
-    record_all_branches: false,
     name: "",
   };
 }
@@ -248,19 +247,13 @@ function makeTransform(points) {
     span: Math.max(1, ...max.map((v, i) => v - min[i])),
   };
 }
-function viewMode() {
-  const mode = state.modes[state.view];
-  return mode === "population" && !state.hasPopulationBranches
-    ? "network"
-    : mode;
-}
+const viewMode = () => state.modes[state.view];
 
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
   const size = canvasSize(viewCanvas);
   if (!size) return;
   const { ctx, w, h } = size;
-  const mode = viewMode();
   const spikeRing = (x, y, radius) => {
     ctx.strokeStyle = "#fff0b7";
     ctx.lineWidth = 1.5;
@@ -285,22 +278,9 @@ function drawMorph() {
     ];
   };
   renderedSomas = [];
-  if (mode !== "cell") {
-    if (mode === "population" && state.frame?.branch) {
-      const paths = Array.from({ length: 24 }, () => new Path2D());
-      state.populationGeometry.forEach(([a, b], i) => {
-        const value = state.frame.branch[i];
-        const bin = Math.max(0, Math.min(23, Math.round((value + 85) / 5)));
-        paths[bin].moveTo(...project(a));
-        paths[bin].lineTo(...project(b));
-      });
-      paths.forEach((path, i) => {
-        ctx.strokeStyle = voltageColor(i * 5 - 85);
-        ctx.stroke(path);
-      });
-    }
+  if (viewMode() === "network") {
     const selectedRoot = pendingSoma?.root ?? selected();
-    const active = [];
+    const activeSomas = [];
     for (const item of data().cells) {
       const [x, y] = project(item.position);
       renderedSomas.push([x, y, item.id]);
@@ -327,8 +307,8 @@ function drawMorph() {
         7,
       );
       ctx.fill();
-      if (state.view === "replay" && state.frame?.recentSpikes?.has(item.id))
-        active.push([x, y, voltage]);
+      if (state.view === "replay" && state.frame?.recentSpikes.has(item.id))
+        activeSomas.push([x, y, voltage]);
       if (item.id === selectedRoot) {
         ctx.strokeStyle = "#fff";
         ctx.lineWidth = 1.2;
@@ -338,7 +318,7 @@ function drawMorph() {
       }
     }
     ctx.globalAlpha = 1;
-    for (const [x, y, voltage] of active) {
+    for (const [x, y, voltage] of activeSomas) {
       spikeRing(x, y, 5.5);
       ctx.fillStyle = voltageColor(voltage);
       ctx.beginPath();
@@ -393,7 +373,7 @@ function drawMorph() {
       ctx.arc(x, y, 4.5, 0, 7);
       ctx.fill();
       ctx.shadowBlur = 0;
-      if (state.frame?.recentSpikes?.has(cell.id)) spikeRing(x, y, 7);
+      if (state.frame?.recentSpikes.has(cell.id)) spikeRing(x, y, 7);
     }
   }
   const suggested = 50 / scale,
@@ -453,7 +433,7 @@ function attachMorph() {
     once: true,
   });
   transform = makeTransform(
-    viewMode() !== "cell"
+    viewMode() === "network"
       ? data().cells.map((c) => c.position)
       : state.detail?.points || [[0, 0, 0]],
   );
@@ -478,7 +458,7 @@ function attachMorph() {
   capture.onpointerup = handle(async (e) => {
     const wasClick = drag?.shift < 5;
     drag = null;
-    if (viewMode() === "cell" || !wasClick) return;
+    if (viewMode() !== "network" || !wasClick) return;
     const box = capture.getBoundingClientRect();
     let best = 9,
       root;
@@ -536,17 +516,16 @@ function viewLegend(replay) {
   const dot = (label, color) => `<span style="--key:${color}">${label}</span>`;
   const range = (label) =>
     `<span class="voltage-range">${label} −85 <i aria-hidden="true"></i> +30 mV</span>`;
-  if (viewMode() !== "cell") {
+  const spike = '<span class="legend-spike">Spike in last 1 ms</span>';
+  if (viewMode() === "network") {
     const selectedSoma = '<span class="legend-selected">Selected soma</span>';
     if (replay) {
       const hasUnrecorded = data().cells.some(
         (cell) => !Object.hasOwn(state.voltageIndex, cell.id),
       );
       return (
-        range(
-          viewMode() === "population" ? "Membrane voltage" : "Soma voltage",
-        ) +
-        '<span class="legend-spike">Spike in last 1 ms</span>' +
+        range("Soma voltage") +
+        spike +
         (hasUnrecorded ? dot("Unrecorded", somaColors.unrecorded) : "") +
         selectedSoma
       );
@@ -563,7 +542,6 @@ function viewLegend(replay) {
         .join("") + selectedSoma
     );
   }
-  const spike = '<span class="legend-spike">Spike in last 1 ms</span>';
   if (replay && state.geometry?.length)
     return range("Membrane voltage") + spike;
   const soma =
@@ -579,34 +557,23 @@ function viewLegend(replay) {
   );
 }
 function viz(replay = false) {
-  const views = [
-    ["network", "Soma map"],
-    ["cell", "Cell skeleton"],
-  ];
-  if (replay && state.hasPopulationBranches)
-    views.splice(1, 0, ["population", "Column branches"]);
-  const mode = viewMode();
-  const style = views.find(([key]) => key === mode)?.[1];
+  const style =
+    viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
   return panel(
     "Morphology",
     `<div class="viz"><canvas id="morph" tabindex="0" aria-label="Rotatable neuron morphology"></canvas><span class="viz-badge">${style}</span></div>
-    <div class="viz-footer"><span>${mode === "population" ? "8 sampled segments per cell · Double-click a soma for full detail" : mode === "network" ? "Click to select · Double-click for skeleton · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
+    <div class="viz-footer"><span>${viewMode() === "network" ? "Click to select · Double-click for skeleton · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
     <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div></div>`,
-    `<div class="row">${replay ? `<select id="mode" aria-label="Replay view">${options(views, mode)}</select>` : button(mode === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
+    `<div class="row">${button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
   );
 }
 function hookViz() {
   attachMorph();
-  const changeMode = (mode) => {
-    state.modes[state.view] = mode;
+  $("#mode").onclick = () => {
+    state.modes[state.view] = viewMode() === "cell" ? "network" : "cell";
     state.zoom = 1;
     render();
   };
-  if (state.view === "replay")
-    $("#mode").onchange = (e) => changeMode(e.target.value);
-  else
-    $("#mode").onclick = () =>
-      changeMode(viewMode() === "cell" ? "network" : "cell");
   $("#reset").onclick = () => {
     state.yaw = -0.17;
     state.pitch = 0.12;
@@ -829,9 +796,8 @@ function experimentCellPicker(spec, l23) {
       <tbody id="selections"></tbody></table></div>
     <div class="cell-actions cell-list-footer"><span id="showing-cells" class="muted"></span>
       ${button("Show more", 'type="button" id="more-picks"', "small")}</div>
-    ${l23 ? "" : `<label class="row"><input type="checkbox" id="all-branches" ${spec.record_all_branches ? "checked" : ""}> Record branch voltage for every simulated cell</label>`}
     <p class="notice">Soma voltage and spikes are recorded for every simulated cell.
-      ${l23 ? "Select one stimulus target." : "Use individual branch probes for up to eight cells. Recording every cell’s branches supports runs up to 25 ms."}</p>
+      ${l23 ? "Select one stimulus target." : "Select up to eight cells for detailed branch voltage."}</p>
     </div>`;
 
   function attach(refresh) {
@@ -839,9 +805,7 @@ function experimentCellPicker(spec, l23) {
       const filtered = matches();
       const simulated = new Set(spec.simulate);
       const stimulated = new Set(spec.stimulate);
-      const probes = new Set(
-        spec.record_all_branches ? spec.simulate : spec.branches,
-      );
+      const probes = new Set(spec.branches);
       const group = ui.mode === "group";
       const individual = ui.mode === "individual";
       const visible = filtered.filter(
@@ -882,7 +846,7 @@ function experimentCellPicker(spec, l23) {
               `<tr><td><span class="mono">${cell.id}</span><small>${esc(cell.type)}${cell.ei ? ` · ${cell.ei === "E" ? "Excitatory" : "Inhibitory"}` : ""}</small></td>
           <td>${checkbox(cell, "simulate", simulated, !individual)}</td>
           <td>${checkbox(cell, "stimulate", stimulated, !simulated.has(cell.id) || needsApply())}</td>
-          ${l23 ? "" : `<td>${checkbox(cell, "branches", probes, spec.record_all_branches || !simulated.has(cell.id) || needsApply() || (!probes.has(cell.id) && probes.size >= 8))}</td>`}</tr>`,
+          ${l23 ? "" : `<td>${checkbox(cell, "branches", probes, !simulated.has(cell.id) || needsApply() || (!probes.has(cell.id) && probes.size >= 8))}</td>`}</tr>`,
           )
           .join("") ||
         `<tr><td colspan="${l23 ? 3 : 4}">No usable cells match the current filters.</td></tr>`;
@@ -913,12 +877,6 @@ function experimentCellPicker(spec, l23) {
       if (ui.mode === "group") refresh();
     };
     $("#pick-cell").oninput = (event) => filter("query", event.target);
-    if ($("#all-branches"))
-      $("#all-branches").onchange = (event) => {
-        spec.record_all_branches = event.target.checked;
-        display();
-        refresh();
-      };
     $("#pick-type").onchange = (event) => filter("type", event.target);
     $("#pick-polarity").onchange = (event) => filter("polarity", event.target);
     $("#only-selected").onchange = (event) => {
@@ -946,7 +904,6 @@ function experimentCellPicker(spec, l23) {
       const initial = defaultDraft();
       for (const role of ["simulate", "stimulate", "branches"])
         spec[role] = initial[role];
-      spec.record_all_branches = false;
       cellPickers.delete(spec);
       render();
     };
@@ -1084,9 +1041,7 @@ async function experiment(token) {
     $("#review-ids").innerHTML = [
       ["simulate", "Simulated cells"],
       ["stimulate", "Stimulus targets"],
-      ...(!l23 && !spec.record_all_branches
-        ? [["branches", "Branch probes"]]
-        : []),
+      ...(!l23 ? [["branches", "Branch probes"]] : []),
     ]
       .map(
         ([key, label]) => `<label>${label} · ${fmt(spec[key].length)}
@@ -1108,7 +1063,7 @@ async function experiment(token) {
     $("#form-error").hidden = true;
     $("#preview").innerHTML =
       `<div class="stats"><div><strong>${fmt(spec.simulate.length)}</strong><span>Simulate</span></div>
-      <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div><div><strong>${fmt(spec.record_all_branches ? spec.simulate.length : spec.branches.length)}</strong><span>Cells with branch voltage</span></div></div>`;
+      <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div><div><strong>${fmt(spec.branches.length)}</strong><span>Branch probes</span></div></div>`;
     clearTimeout(estimateTimer);
     if (picker.needsApply()) {
       $("#cut").textContent = "Apply the filtered group before launching.";
@@ -1162,8 +1117,7 @@ async function experiment(token) {
         summary.conductance_us ?? summary.synapse_parameters?.weight_us ?? 0.01;
       spec.simulate = info.ids;
       spec.stimulate = info.stimulus.cells || [info.stimulus.cell_id];
-      spec.record_all_branches = info.branch_format === "npy";
-      spec.branches = spec.record_all_branches ? [] : info.branches;
+      spec.branches = info.branches;
       spec.duration = info.duration;
       spec.amplitude = info.stimulus.amplitude_na;
       spec.onset = info.stimulus.onset_ms ?? 0;
@@ -1211,16 +1165,6 @@ function jobPhase(log) {
   for (const line of log.trim().split("\n").reverse()) {
     if (line.includes("NeuronSim results ready"))
       return { label: "Recordings published", percent: 100 };
-    if (line.startsWith("Saving branch voltages")) return { label: line };
-    const probes = line.match(
-      /Prepared branch voltage recording for (\d+)\/(\d+) cells/,
-    );
-    if (probes)
-      return measuredProgress(
-        `Preparing branch probes · ${probes[1]} / ${probes[2]} cells`,
-        probes[1],
-        probes[2],
-      );
     const integrated = line.match(
       /(?:long_protocol: |Simulated )(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?) ms/,
     );
@@ -1425,8 +1369,6 @@ async function runs(token) {
       const run = list.find((item) => item.id === duplicate);
       const copy = structuredClone(run.experiment);
       if (copy.name_source === "auto") copy.name = "";
-      if (copy.record_all_branches && copy.branches.length > 8)
-        copy.branches = [];
       state.drafts[state.dataset] = copy;
       route("experiment");
     } else if (cancel) {
@@ -1637,10 +1579,8 @@ function connectPlayback(primaryId, info, token, afterDraw) {
     afterDraw();
   };
   async function get(t, count = 1, step = 1) {
-    const mode = viewMode();
     const query = new URLSearchParams({ t, count, step });
-    if (mode === "cell") query.set("cell", selected());
-    if (mode === "population") query.set("population", "1");
+    if (viewMode() === "cell") query.set("cell", selected());
     const result = await api(resultUrl(primaryId, "frames") + "?" + query);
     return result.times.map((time, i) => ({
       time,
@@ -1734,31 +1674,26 @@ async function replay(token) {
   const id = state.replayId;
   const info = await api(resultUrl(id, "overview"));
   if (token !== epoch) return;
-  state.hasPopulationBranches = info.branch_format === "npy";
   if (!info.ids.includes(selected()) && state.replaySeen !== id) {
     state.selected[state.dataset] = info.branches[0] || info.ids[0];
   }
   state.replaySeen = id;
   const root = selected();
-  const [detail, trace, geometry, populationGeometry] = await Promise.all([
+  const [detail, trace, geometry] = await Promise.all([
     api(cellUrl(root)),
     api(resultUrl(id, "trace") + "?cell=" + root),
     api(resultUrl(id, "geometry") + "?cell=" + root),
-    viewMode() === "population"
-      ? api(resultUrl(id, "population-geometry"))
-      : null,
   ]);
   if (token !== epoch) return;
   state.detail = detail;
   state.geometry = geometry;
-  state.populationGeometry = populationGeometry;
   state.frame = null;
   state.voltageIndex = Object.fromEntries(
     info.ids.map((value, i) => [value, i]),
   );
   state.time = Math.min(state.time, info.duration);
-  const link = (file, label, filename = "") =>
-    `<a class="btn small" href="${resultUrl(id, file)}" download="${filename}">${label}</a>`;
+  const link = (file, label) =>
+    `<a class="btn small" href="${resultUrl(id, file)}" download>${label}</a>`;
   page.innerHTML =
     header(
       "Replay",
@@ -1780,11 +1715,8 @@ async function replay(token) {
       <div class="pillrow"><span class="pill ${trace.recorded ? "ok" : "warn"}">${trace.recorded ? "Soma recorded" : "Soma unavailable"}</span>
       <span class="pill ${geometry.length ? "ok" : ""}">${geometry.length ? "Branch voltage recorded" : "Skeleton geometry"}</span></div>
       <p class="notice">${trace.recorded ? `${fmt(trace.spikes.length)} recorded spikes · ${fmt(info.samples)} time samples` : "This cell has no voltage trace in the selected run."}</p>
-      ${info.branch_segments ? `<p class="notice">${fmt(info.branch_segments)} segments recorded across ${fmt(info.branches.length)} cells</p>` : ""}
       <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Run settings")}
-      ${info.branch_format === "npz" ? link("branch_recordings.npz", "Branch NPZ") : ""}
-      ${info.branch_format === "npy" ? link("branch_voltage.npy", "Branch voltage NPY") + link("branch_index.json", "Branch index") : ""}
-      ${info.branch_format === "npy" && geometry.length ? link("geometry?format=rows&cell=" + root, "Cell branch geometry", "branch-geometry-" + root + ".json") : ""}
+      ${info.branches.length ? link("branch_recordings.npz", "Branch NPZ") : ""}
       ${state.runList.some((job) => job.id === id) ? link("manifest.json", "Experiment manifest") : ""}</div></div>`,
     )}${cellPanel()}</div></div>`;
   $("#replay-run").onchange = (e) => {
