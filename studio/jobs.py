@@ -73,7 +73,7 @@ class Jobs:
         if spec["compartments_per_cell"] is not None:
             changes.append(f"{spec['compartments_per_cell']} compartments/cell")
         for group, label, count in (
-            ("simulate", "cells", min(3, sum(cell["eligible"] for cell in data.cells.values()))),
+            ("simulate", "cells", sum(cell["eligible"] for cell in data.cells.values())),
             ("stimulate", "targets", 1),
             ("branches", "branch probes", int(data.minnie and model["runtime"] not in POINT_MODELS)),
         ):
@@ -148,6 +148,9 @@ class Jobs:
         data = self.datasets[spec["dataset"]]
         use = set(spec["simulate"])
         incoming, outgoing = data.connectivity
+        if len(use) == len(data.cells):
+            return {"retained": sum(counts.total() for counts in outgoing.values()),
+                    "incoming_cut": 0, "outgoing_cut": 0}
         inside = sum(n for root in use for peer, n in outgoing[root].items() if peer in use)
         cin = sum(n for root in use for peer, n in incoming[root].items() if peer not in use)
         cout = sum(n for root in use for peer, n in outgoing[root].items() if peer not in use)
@@ -162,6 +165,11 @@ class Jobs:
             isinstance(root, str) and root in data.cells and data.cells[root]["eligible"] for root in roots
         ) or len(roots) != len(set(roots)):
             raise ValueError("Choose usable cells from the dataset")
+        # Avoid importing tens of thousands of SWCs just to preview a default.
+        sampled = len(roots) > 2048
+        if sampled:
+            ordered = sorted(roots)
+            roots = [ordered[i * (len(ordered) - 1) // 63] for i in range(64)]
         engine = Path(self.settings["engine"]).resolve()
         python = engine / ".venv/bin/python"
         cache = self.root / "compartment-defaults" / f"{data.key}.json"
@@ -193,7 +201,8 @@ class Jobs:
                     cached[root] = {"geometry": signatures[root], "count": measured[root]}
                 write(cache, {"version": version, "cells": cached})
             counts = [cached[root]["count"] for root in roots]
-        return {"average": round(sum(counts) / len(counts)), "min": min(counts), "max": max(counts)}
+        return {"average": round(sum(counts) / len(counts)), "min": min(counts), "max": max(counts),
+                **({"sample_size": len(counts)} if sampled else {})}
 
     def launch(self, spec):
         experiment = self.validate(spec)

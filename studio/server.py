@@ -62,8 +62,10 @@ def make_handler(settings):
                     if origin and urlsplit(origin).netloc != self.headers.get("Host"):
                         return self.send_json({"error": "Origin does not match this workspace"}, 403)
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= 160000 or self.headers.get_content_type() != "application/json":
-                        raise ValueError("Expected a JSON request under 160 kB")
+                    experiment_request = len(route) == 2 and route[0] == "api" and route[1] in ("estimate", "compartment-default", "runs")
+                    limit = 4000000 if experiment_request else 160000
+                    if not 0 < length <= limit or self.headers.get_content_type() != "application/json":
+                        raise ValueError(f"Expected a JSON request up to {limit // 1000:,} kB")
                     body = json.loads(self.rfile.read(length))
                     if route[:2] == ["api", "catalog"] and len(route) in (3, 4):
                         key = route[3] if len(route) == 4 else None

@@ -192,23 +192,20 @@ async function choose(root) {
 }
 function defaultDraft() {
   const minnie = data().kind === "minnie";
-  const roots = [
-    selected(),
-    ...(minnie ? familiar : []),
-    ...data()
-      .cells.filter((c) => c.eligible)
-      .map((c) => c.id),
-  ]
-    .filter(
-      (root, i, arr) => data().index[root]?.eligible && arr.indexOf(root) === i,
-    )
-    .slice(0, 3);
+  const roots = data()
+    .cells.filter((cell) => cell.eligible)
+    .map((cell) => cell.id);
+  const first =
+    [selected(), ...(minnie ? familiar : [])].find(
+      (root) => data().index[root]?.eligible,
+    ) ?? roots[0];
+  const targets = first ? [first] : [];
   return {
     ...state.catalog.experiment_defaults[data().kind],
     dataset: state.dataset,
     simulate: roots,
-    stimulate: roots.slice(0, 1),
-    branches: minnie ? roots.slice(0, 1) : [],
+    stimulate: targets,
+    branches: minnie ? [...targets] : [],
     name: "",
   };
 }
@@ -260,6 +257,23 @@ function centerMap() {
   state.zoom = 1;
 }
 
+function projectSomas({ center, span }, w, h, camera) {
+  const scale = ((Math.min(w, h) * 0.84) / span) * camera.zoom;
+  const cy = Math.cos(camera.yaw),
+    sy = Math.sin(camera.yaw);
+  const cp = Math.cos(camera.pitch),
+    sp = Math.sin(camera.pitch);
+  return ([a, b, c]) => {
+    const x = a - center[0],
+      y = b - center[1],
+      z = c - center[2];
+    return [
+      w * 0.5 + camera.panX + (cy * x - sy * z) * scale,
+      h * 0.52 + camera.panY + (cp * y - sp * (sy * x + cy * z)) * scale,
+    ];
+  };
+}
+
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
   const size = canvasSize(viewCanvas);
@@ -272,22 +286,8 @@ function drawMorph() {
     ctx.arc(x, y, radius, 0, 7);
     ctx.stroke();
   };
-  const { center, span } = transform;
-  const scale = ((Math.min(w, h) * 0.84) / span) * state.zoom;
-  const cy = Math.cos(state.yaw),
-    sy = Math.sin(state.yaw),
-    cp = Math.cos(state.pitch),
-    sp = Math.sin(state.pitch);
-  const project = ([a, b, c]) => {
-    const x = a - center[0],
-      y = b - center[1],
-      z = c - center[2],
-      d = sy * x + cy * z;
-    return [
-      w * 0.5 + state.panX + (cy * x - sy * z) * scale,
-      h * 0.52 + state.panY + (cp * y - sp * d) * scale,
-    ];
-  };
+  const scale = ((Math.min(w, h) * 0.84) / transform.span) * state.zoom;
+  const project = projectSomas(transform, w, h, state);
   renderedSomas = [];
   if (viewMode() === "network") {
     const selectedRoot = pendingSoma?.root ?? selected();
@@ -900,6 +900,171 @@ function setStimulusTarget(spec, root, checked, single) {
   else spec.stimulate = spec.stimulate.filter((id) => id !== root);
 }
 
+function connectStimulusMap(spec, onPick) {
+  const dialog = $("#stimulus-map-dialog");
+  const canvas = $("#stimulus-map");
+  const initial = { yaw: -0.17, pitch: 0.12, zoom: 1, panX: 0, panY: 0 };
+  let camera,
+    geometry,
+    points = [],
+    drag,
+    frame;
+  const resize = new ResizeObserver(() => {
+    if (!canvas.isConnected) resize.disconnect();
+    else draw();
+  });
+  function draw() {
+    if (!dialog.open) return;
+    const surface = canvasSize(canvas);
+    if (!surface) return;
+    const { ctx, w, h } = surface;
+    const project = projectSomas(geometry, w, h, camera);
+    const targets = new Set(spec.stimulate);
+    const marks = { E: new Path2D(), I: new Path2D(), unknown: new Path2D() };
+    const radius = points.length > 10000 ? 1 : 2;
+    for (const point of points) {
+      [point.x, point.y] = project(point.cell.position);
+      if (
+        point.x < -radius ||
+        point.x > w + radius ||
+        point.y < -radius ||
+        point.y > h + radius
+      )
+        continue;
+      const mark = marks[point.cell.ei] ?? marks.unknown;
+      mark.rect(point.x - radius, point.y - radius, radius * 2, radius * 2);
+    }
+    for (const [ei, path] of Object.entries(marks)) {
+      ctx.fillStyle = somaColors[ei];
+      ctx.fill(path);
+    }
+    ctx.strokeStyle = "#ffd38f";
+    ctx.fillStyle = "#ffd38f";
+    ctx.lineWidth = 2;
+    for (const { cell, x, y } of points) {
+      if (!targets.has(cell.id)) continue;
+      ctx.beginPath();
+      ctx.arc(x, y, 5.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillRect(x - 1, y - 1, 2, 2);
+    }
+    $("#stimulus-map-count").textContent =
+      `${fmt(targets.size)} selected · ${fmt(points.length)} available`;
+  }
+  function nearest(event) {
+    const box = canvas.getBoundingClientRect();
+    const x = event.clientX - box.left,
+      y = event.clientY - box.top;
+    let best = 9 ** 2;
+    let cell = null;
+    for (const point of points) {
+      const distance = (point.x - x) ** 2 + (point.y - y) ** 2;
+      if (distance < best) {
+        best = distance;
+        cell = point.cell;
+      }
+    }
+    return cell;
+  }
+  function redraw() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      draw();
+    });
+  }
+  $("#open-stimulus-map").onclick = () => {
+    points = spec.simulate.map((root) => ({ cell: data().index[root] }));
+    geometry = makeTransform(points.map(({ cell }) => cell.position));
+    camera = { ...initial };
+    $("#stimulus-map-hover").textContent = "";
+    dialog.showModal();
+    resize.observe(canvas);
+    draw();
+    canvas.focus();
+  };
+  $("#close-stimulus-map").onclick = () => dialog.close();
+  $("#reset-stimulus-map").onclick = () => {
+    camera = { ...initial };
+    redraw();
+  };
+  dialog.onclose = () => {
+    resize.disconnect();
+    drag = null;
+  };
+  canvas.onpointerdown = (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+    };
+    canvas.setPointerCapture(event.pointerId);
+  };
+  canvas.onpointermove = (event) => {
+    if (!drag) {
+      const cell = nearest(event);
+      $("#stimulus-map-hover").textContent = cell
+        ? [cell.id, cell.type].filter(Boolean).join(" · ")
+        : "";
+      return;
+    }
+    if (event.pointerId !== drag.id) return;
+    const dx = event.clientX - drag.x,
+      dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      moved: true,
+    };
+    if (event.shiftKey) {
+      camera.yaw += dx * 0.011;
+      camera.pitch += dy * 0.011;
+    } else {
+      camera.panX += dx;
+      camera.panY += dy;
+    }
+    redraw();
+  };
+  canvas.onpointerup = (event) => {
+    if (event.pointerId !== drag?.id) return;
+    const cell = !drag.moved && nearest(event);
+    drag = null;
+    if (cell) {
+      onPick(cell.id);
+      draw();
+    }
+  };
+  canvas.onlostpointercapture = (event) => {
+    if (event.pointerId === drag?.id) drag = null;
+  };
+  canvas.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      const box = canvas.getBoundingClientRect();
+      const zoom = clamp(
+        camera.zoom * Math.exp(-event.deltaY * 0.002),
+        0.35,
+        24,
+      );
+      const shift = 1 - zoom / camera.zoom;
+      camera.panX +=
+        (event.clientX - box.left - canvas.clientWidth * 0.5 - camera.panX) *
+        shift;
+      camera.panY +=
+        (event.clientY - box.top - canvas.clientHeight * 0.52 - camera.panY) *
+        shift;
+      camera.zoom = zoom;
+      redraw();
+    },
+    { passive: false },
+  );
+}
+
 function replaceSimulationCells(spec, roots) {
   const members = new Set(roots);
   spec.simulate = [...members];
@@ -949,6 +1114,17 @@ function experimentCellPicker(spec, l23, branchProbes) {
     <div id="stimulus-results" class="stimulus-results" role="group" aria-label="Matching stimulus neurons"></div>
     <div class="cell-actions"><span id="stimulus-match-count" class="muted" aria-live="polite"></span>
       ${button("Show more", 'type="button" id="stimulus-more"', "small")}</div>
+    <dialog id="stimulus-map-dialog" class="stimulus-map-dialog" aria-labelledby="stimulus-map-title">
+      <div class="panel-title"><h2 id="stimulus-map-title">Pick stimulus neurons</h2><div class="row">
+        ${button("Reset view", 'type="button" id="reset-stimulus-map"', "small")}
+        ${button("Done", 'type="button" id="close-stimulus-map"', "small primary")}
+      </div></div>
+      <div class="viz stimulus-map-stage"><canvas id="stimulus-map" tabindex="0" aria-label="Soma map of included cells" aria-describedby="stimulus-map-help"></canvas></div>
+      <div class="viz-footer"><span id="stimulus-map-help">${l23 ? "Click a soma to choose it" : "Click a soma to toggle it"} · Drag to pan · Shift-drag to rotate · Scroll to zoom</span>
+        <span id="stimulus-map-count" role="status"></span></div>
+      <div class="viz-footer"><div class="key"><span style="--key:${somaColors.E}">Excitatory</span><span style="--key:${somaColors.I}">Inhibitory</span><span style="--key:${somaColors.unknown}">E/I unknown</span><span style="--key:#ffd38f">Selected</span></div>
+        <span id="stimulus-map-hover" class="mono"></span></div>
+    </dialog>
   </div>`;
   const markup = `<div class="panel-body">
     <fieldset class="cell-modes"><legend>Which cells should the simulation include?</legend>
@@ -997,6 +1173,7 @@ function experimentCellPicker(spec, l23, branchProbes) {
         .split(/\s+/)
         .filter(Boolean);
       stimulusSearch.disabled = pending || !spec.simulate.length;
+      $("#open-stimulus-map").disabled = stimulusSearch.disabled;
       stimulusMatches = [];
       if (!stimulusSearch.disabled) {
         stimulusMatches = !terms.length
@@ -1227,6 +1404,11 @@ function experimentCellPicker(spec, l23, branchProbes) {
       }
       refresh();
     };
+    connectStimulusMap(spec, (root) => {
+      setStimulusTarget(spec, root, l23 || !spec.stimulate.includes(root), l23);
+      display();
+      refresh();
+    });
     display();
   }
   return {
@@ -1312,7 +1494,7 @@ async function experiment(token) {
       <div class="notice">0.025 ms timestep · 0.1 ms recordings${l23 ? " · 1 ms pulse at onset" : ""}${model.point_model ? " · Single compartment per cell" : ""}</div>
     </div>`,
     )}
-    ${panel("Stimulus neurons", picker.stimulusMarkup)}
+    ${panel("Stimulus neurons", picker.stimulusMarkup, button("Pick on soma map", 'type="button" id="open-stimulus-map" aria-haspopup="dialog"', "small"))}
     ${panel(
       "Cell selection",
       picker.markup,
@@ -1374,9 +1556,10 @@ async function experiment(token) {
     if (document.activeElement !== compartmentField)
       compartmentField.value = nativeCompartments?.average ?? "";
     if (nativeCompartments) {
-      const { min, max } = nativeCompartments;
-      note.textContent =
-        min === max
+      const { min, max, sample_size: sampleSize } = nativeCompartments;
+      note.textContent = sampleSize
+        ? `Estimated native average from ${fmt(sampleSize)} selected cells (${fmt(min)}–${fmt(max)} per cell in the sample).`
+        : min === max
           ? "Native default for the selected cells."
           : `Rounded native average for the selected cells (${fmt(min)}–${fmt(max)} per cell).`;
     } else {
