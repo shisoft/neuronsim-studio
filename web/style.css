@@ -610,6 +610,13 @@ input[type="range"] {
   height: 170px;
   cursor: crosshair;
 }
+.chart.can-pan {
+  cursor: grab;
+}
+.chart.panning {
+  cursor: grabbing;
+  user-select: none;
+}
 .chart-zoom {
   flex-wrap: wrap;
   gap: 6px;

@@ -1582,6 +1582,7 @@ function connectTimeZoom(id, info, redraw) {
     duration,
     (20 * duration) / Math.max(1, info.samples - 1),
   );
+  const charts = [$("#raster"), $("#trace")];
   const update = () => {
     const span = range.end - range.start;
     const scale = duration / span;
@@ -1590,6 +1591,8 @@ function connectTimeZoom(id, info, redraw) {
     $("#chart-zoom-in").disabled = span <= minSpan + 1e-9;
     $("#chart-zoom-out").disabled = span >= duration - 1e-9;
     $("#chart-zoom-reset").disabled = $("#chart-zoom-out").disabled;
+    for (const canvas of charts)
+      canvas.classList.toggle("can-pan", !$("#chart-zoom-out").disabled);
     redraw(range);
   };
   const zoom = (factor, anchor) => {
@@ -1605,11 +1608,63 @@ function connectTimeZoom(id, info, redraw) {
     update();
     return true;
   };
-  for (const canvas of [$("#raster"), $("#trace")]) {
+  for (const canvas of charts) {
+    let drag;
+    let dragged = false;
+    canvas.addEventListener("pointerdown", (event) => {
+      if (
+        !event.isPrimary ||
+        event.button !== 0 ||
+        event.pointerType === "touch"
+      )
+        return;
+      dragged = false;
+      drag = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        start: range.start,
+        span: range.end - range.start,
+      };
+      canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener("pointermove", (event) => {
+      if (event.pointerId !== drag?.pointerId) return;
+      const delta = event.clientX - drag.x;
+      if (!dragged && Math.abs(delta) < 4) return;
+      dragged = true;
+      if (drag.span >= duration - 1e-9) return;
+      canvas.classList.add("panning");
+      const start = clamp(
+        drag.start - (delta / plotWidth(canvas.clientWidth)) * drag.span,
+        0,
+        duration - drag.span,
+      );
+      if (start === range.start) return;
+      range.start = start;
+      range.end = start + drag.span;
+      update();
+    });
+    const finishDrag = (event) => {
+      if (event.pointerId !== drag?.pointerId) return;
+      drag = undefined;
+      canvas.classList.remove("panning");
+    };
+    canvas.addEventListener("pointerup", finishDrag);
+    canvas.addEventListener("pointercancel", finishDrag);
+    canvas.addEventListener("lostpointercapture", finishDrag);
+    canvas.addEventListener(
+      "click",
+      (event) => {
+        if (!dragged || !event.detail || event.pointerType === "touch") return;
+        dragged = false;
+        event.stopImmediatePropagation();
+      },
+      { capture: true },
+    );
     canvas.addEventListener(
       "wheel",
       (event) => {
-        if (!event.deltaY || event.ctrlKey || event.metaKey) return;
+        if (drag || !event.deltaY || event.ctrlKey || event.metaKey) return;
         const anchor = clamp(
           (event.offsetX - plotLeft) / plotWidth(canvas.clientWidth),
           0,
@@ -1791,7 +1846,7 @@ async function replay(token) {
     ${viz(true)}${panel("Playback", playbackControls(info.duration))}
     ${panel(
       "Spike raster",
-      '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster" title="Scroll to zoom · Click a spike to inspect"></canvas>',
+      '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster" title="Scroll to zoom · Drag to pan · Click a spike to inspect"></canvas>',
       `<div class="chart-zoom row" role="group" aria-label="Shared chart time zoom">
         <output id="chart-scale" class="mono muted" aria-label="Visible time range and zoom"></output>
         ${button("−", 'id="chart-zoom-out" aria-label="Zoom out"', "small")}
@@ -1801,7 +1856,7 @@ async function replay(token) {
     )}
     ${panel(
       `Soma voltage <span class="trace-root mono muted">${esc(root)}</span>`,
-      `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}" title="Scroll to zoom the shared time axis"></canvas>`,
+      `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}" title="Scroll to zoom · Drag to pan"></canvas>`,
     )}
     </div><div class="stack">${panel(
       "Recording",
