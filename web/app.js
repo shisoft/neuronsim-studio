@@ -534,16 +534,42 @@ function viewLegend(replay) {
 function viz(replay = false) {
   const style =
     viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
-  return panel(
-    replay ? "Soma map" : "Morphology",
-    `<div class="viz"><canvas id="morph" tabindex="0" aria-label="${replay ? "Rotatable soma map" : "Rotatable neuron morphology"}"></canvas>${replay ? "" : `<span class="viz-badge">${style}</span>`}</div>
-    <div class="viz-footer"><span>${replay ? "Click to select · Drag to rotate" : viewMode() === "network" ? "Click to select · Double-click for skeleton · Drag to rotate" : "Drag to rotate · Scroll to zoom"}</span>
-    <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div></div>`,
-    `<div class="row">${replay ? "" : button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")} ${button("Reset view", 'id="reset"', "small")}</div>`,
-  );
+  return `<section class="map-stage panel" aria-labelledby="map-title">
+    <div class="viz">
+      <canvas id="morph" tabindex="0" aria-label="${replay ? "Rotatable soma map" : "Rotatable neuron morphology"}"></canvas>
+      <div class="map-toolbar">
+        <h2 id="map-title" class="viz-badge">${style}</h2>
+        <div class="row">
+          ${replay ? "" : button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")}
+          ${button("Reset view", 'id="reset"', "small")}
+          ${document.fullscreenEnabled ? button("Full screen", 'id="map-fullscreen" aria-pressed="false"', "small") : ""}
+        </div>
+      </div>
+    </div>
+    <div class="viz-footer map-footer">
+      <span>${replay ? "Click to select · Drag to rotate · Scroll to zoom" : viewMode() === "network" ? "Click to select · Double-click for skeleton · Drag to rotate · Scroll to zoom" : "Drag to rotate · Scroll to zoom"}</span>
+      <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div>
+    </div>
+  </section>`;
+}
+function updateMapFullscreen() {
+  const control = $("#map-fullscreen");
+  if (!control) return;
+  const expanded = Boolean(document.fullscreenElement);
+  control.textContent = expanded ? "Exit full screen" : "Full screen";
+  control.setAttribute("aria-pressed", String(expanded));
 }
 function hookViz() {
   attachMorph();
+  if ($("#map-fullscreen")) {
+    updateMapFullscreen();
+    $("#map-fullscreen").onclick = handle(() =>
+      document.fullscreenElement
+        ? document.exitFullscreen()
+        : $(".workspace").requestFullscreen(),
+    );
+  }
+  document.addEventListener("fullscreenchange", updateMapFullscreen);
   if ($("#mode"))
     $("#mode").onclick = () => {
       state.exploreMode = viewMode() === "cell" ? "network" : "cell";
@@ -620,7 +646,7 @@ function browserTable() {
   const types = [...new Set(list.map((c) => c.type))].sort();
   return panel(
     "Cells",
-    `<div class="table-wrap"><table><thead><tr><th>Root ID</th><th>Cell type</th><th>Incoming</th><th>Outgoing</th><th>Geometry</th></tr></thead>
+    `<div class="table-wrap cell-table-scroll" tabindex="0" aria-label="Cell results"><table><thead><tr><th>Root ID</th><th>Cell type</th><th>Incoming</th><th>Outgoing</th><th>Geometry</th></tr></thead>
     <tbody id="cell-rows"></tbody></table></div><div class="viz-footer"><span id="cell-count"></span>${button("Show more", 'id="more"', "small")}</div>`,
     `<div class="filters"><input id="search" type="search" placeholder="Search root ID" aria-label="Search root ID" value="${esc(state.search)}">
     <select id="kind" aria-label="Cell type">${options([["", "All cell types"], ...types.map((t) => [t, t])], state.kind)}</select>
@@ -676,24 +702,36 @@ async function explore(token) {
     header(
       "Explore",
       `${data().name} · ${data().revision} · ${fmt(data().cells.length)} cells`,
-      button("New experiment", 'id="new-run"', "primary"),
+      `<div class="row map-page-actions">${button("Browse cells", 'id="browse-cells"')}${button("New experiment", 'id="new-run"', "primary")}</div>`,
     ) +
-    `<div class="layout"><div class="stack">${viz()}${browserTable()}</div>${cellPanel()}</div>`;
+    `${viz()}<div class="map-details explore-details" id="cell-browser">${browserTable()}${cellPanel()}</div>`;
   hookViz();
   connectCellPanel();
   updateTable();
+  const table = $(".cell-table-scroll");
+  table.scrollTop = state.cellTableTop || 0;
+  table.onscroll = () => {
+    state.cellTableTop = table.scrollTop;
+  };
+  $("#browse-cells").onclick = () => {
+    $("#cell-browser").scrollIntoView({ block: "start" });
+    $("#search").focus({ preventScroll: true });
+  };
   $("#new-run").onclick = () => route("experiment");
   $("#search").oninput = (e) => {
+    table.scrollTop = 0;
     state.search = e.target.value.trim();
     state.limit = 80;
     updateTable();
   };
   $("#kind").onchange = (e) => {
+    table.scrollTop = 0;
     state.kind = e.target.value;
     state.limit = 80;
     updateTable();
   };
   $("#rank").onchange = (e) => {
+    table.scrollTop = 0;
     state.order = e.target.value;
     updateTable();
   };
@@ -1460,7 +1498,7 @@ function paintTrace(
   time,
   window = { start: 0, end: duration },
 ) {
-  if (!canvas?.isConnected) return;
+  if (!canvas?.isConnected || !canvas.clientWidth) return;
   const surface = canvasSize(canvas);
   if (!surface) return;
   const { ctx, w, h } = surface;
@@ -1515,7 +1553,7 @@ function paintTrace(
 }
 function paintRaster(info, time, window) {
   const canvas = $("#raster");
-  if (!canvas) return;
+  if (!canvas?.clientWidth) return;
   const surface = canvasSize(canvas);
   if (!surface) return;
   const { ctx, w, h } = surface;
@@ -1690,6 +1728,11 @@ function connectTimeZoom(id, info, redraw) {
     range.end = duration;
     update();
   };
+  const observer = new ResizeObserver(() => redraw(range));
+  for (const canvas of charts) observer.observe(canvas);
+  $("#morph").addEventListener("studio-dispose", () => observer.disconnect(), {
+    once: true,
+  });
   update();
   return () => redraw(range);
 }
@@ -1840,10 +1883,11 @@ async function replay(token) {
     header(
       "Replay",
       `${data().name} · ${fmt(info.ids.length)} recorded cells · ${info.duration} ms`,
-      selectResult("replay-run", "Recorded run", choices, id),
+      `<div class="row map-page-actions">${selectResult("replay-run", "Recorded run", choices, id)}${button("View signals", 'id="view-signals"')}</div>`,
     ) +
-    `<div class="layout"><div class="stack">
-    ${viz(true)}${panel("Playback", playbackControls(info.duration))}
+    `${viz(true)}
+    <section class="panel replay-controls" aria-label="Playback">${playbackControls(info.duration)}</section>
+    <div class="map-details replay-signals" id="replay-signals">
     ${panel(
       "Spike raster",
       '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster" title="Scroll to zoom · Drag to pan · Click a spike to inspect"></canvas>',
@@ -1858,7 +1902,7 @@ async function replay(token) {
       `Soma voltage <span class="trace-root mono muted">${esc(root)}</span>`,
       `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}" title="Scroll to zoom · Drag to pan"></canvas>`,
     )}
-    </div><div class="stack">${panel(
+    </div><div class="map-details replay-details">${panel(
       "Recording",
       `<div class="panel-body">
       <div class="kicker">Selected cell</div><div class="mono meta-id">${root}</div>
@@ -1867,12 +1911,14 @@ async function replay(token) {
       <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Run settings")}
       ${info.branches.length ? link("branch_recordings.npz", "Branch NPZ") : ""}
       ${state.runList.some((job) => job.id === id) ? link("manifest.json", "Experiment manifest") : ""}</div></div>`,
-    )}${cellPanel()}</div></div>`;
+    )}${cellPanel()}</div>`;
   $("#replay-run").onchange = (e) => {
     state.replayId = e.target.value;
     state.time = 0;
     render();
   };
+  $("#view-signals").onclick = () =>
+    $("#replay-signals").scrollIntoView({ block: "start" });
   hookViz();
   connectCellPanel();
   hookSelects();
@@ -2334,6 +2380,13 @@ async function render() {
     const current = Object.hasOwn(views, part) ? part : "explore";
     if (current !== "catalog") await loadDataset();
     if (token !== epoch) return;
+    const mapWorkspace = current === "explore" || current === "replay";
+    if (
+      state.view !== current &&
+      (mapWorkspace || document.body.classList.contains("map-workspace"))
+    )
+      window.scrollTo(0, 0);
+    document.body.classList.toggle("map-workspace", mapWorkspace);
     state.view = current;
     if (current === "explore") state.frame = null;
     const label = current[0].toUpperCase() + current.slice(1);
@@ -2371,13 +2424,14 @@ async function render() {
       state.detail = null;
       state.search = "";
       state.kind = "";
+      state.cellTableTop = 0;
       state.zoom = 1;
       state.time = 0;
       render();
     };
     window.addEventListener("hashchange", render);
     window.addEventListener("resize", () => {
-      if (["replay", "compare"].includes(state.view)) render();
+      if (state.view === "compare") render();
     });
     await render();
   } catch (error) {

@@ -1040,3 +1040,186 @@ input[type="range"] {
   height: 12px;
   accent-color: var(--accent);
 }
+
+.map-workspace {
+  display: block;
+}
+.map-workspace .sidebar {
+  position: static;
+  height: auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 22px;
+  padding: 8px clamp(12px, 2vw, 28px);
+  border-right: 0;
+  border-bottom: 1px solid var(--line);
+}
+.map-workspace .sidebar nav {
+  display: flex;
+  overflow: auto;
+  margin: 0;
+}
+.map-workspace .sidebar nav a {
+  white-space: nowrap;
+  padding: 5px 10px;
+  font-size: 14px;
+}
+.map-workspace .service {
+  display: none;
+}
+.map-workspace .topbar {
+  height: auto;
+  min-height: 45px;
+  padding: 5px clamp(12px, 2vw, 28px);
+}
+.map-workspace main {
+  max-width: none;
+  padding: 14px clamp(10px, 1.5vw, 24px) 28px;
+}
+.map-workspace .page-head {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-bottom: 12px;
+}
+.map-workspace .page-head h1 {
+  font-size: clamp(25px, 2vw, 31px);
+}
+.map-workspace .page-head p {
+  margin-top: 2px;
+}
+.map-page-actions select {
+  max-width: min(52vw, 400px);
+}
+.map-stage {
+  display: flex;
+  flex-direction: column;
+  height: max(400px, calc(100svh - 204px));
+}
+.map-workspace main:has(.replay-controls) .map-stage {
+  height: max(360px, calc(100svh - 260px));
+}
+.map-stage .viz {
+  flex: 1;
+  min-height: 0;
+}
+.map-stage #morph {
+  height: 100%;
+}
+.map-stage #morph:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.map-toolbar {
+  position: absolute;
+  inset: 12px 12px auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 7px;
+  pointer-events: none;
+}
+.map-toolbar .viz-badge {
+  position: static;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 620;
+}
+.map-toolbar button {
+  pointer-events: auto;
+  background: #14233bf0;
+}
+.map-footer {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+}
+.map-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  margin-top: 12px;
+}
+.explore-details {
+  grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr);
+  scroll-margin-top: 12px;
+}
+.cell-table-scroll {
+  max-height: min(54svh, 510px);
+  overflow: auto;
+}
+.cell-table-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+.replay-controls {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin-top: 8px;
+}
+.replay-controls .transport {
+  border-top: 0;
+}
+.replay-signals {
+  scroll-margin-top: 64px;
+}
+.replay-signals .panel-title {
+  min-height: 56px;
+}
+.replay-signals .chart {
+  height: 196px;
+}
+.map-workspace .workspace:fullscreen {
+  background: var(--bg);
+}
+.workspace:fullscreen .topbar,
+.workspace:fullscreen main > :not(.map-stage) {
+  display: none;
+}
+.map-workspace .workspace:fullscreen main {
+  padding: 0;
+}
+.map-workspace .workspace:fullscreen .map-stage {
+  height: 100svh;
+  border: 0;
+  border-radius: 0;
+}
+@media (max-width: 850px) {
+  .map-workspace .sidebar {
+    gap: 7px 14px;
+    flex-wrap: wrap;
+  }
+  .map-workspace .sidebar nav {
+    max-width: 100%;
+  }
+  .map-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .replay-signals {
+    scroll-margin-top: 100px;
+  }
+}
+@media (max-width: 490px) {
+  .map-workspace .sidebar nav a {
+    gap: 4px;
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+  .map-workspace .sidebar i {
+    display: none;
+  }
+  .map-page-actions > label > span {
+    display: none;
+  }
+  .map-toolbar {
+    inset: 8px 8px auto;
+  }
+  .map-toolbar .btn.small {
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+}
