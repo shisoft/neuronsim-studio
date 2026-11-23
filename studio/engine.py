@@ -24,11 +24,41 @@ def subset_csv(source, target, include):
         writer.writerows(row for row in reader if include(row))
 
 
-def write_model_summary(output, manifest, overrides):
+def allocate_compartments(sections, target):
+    """Allocate extra pairs by cable length, keeping one odd nseg per section."""
+    count = len(sections)
+    pairs = max(0, (target - count) // 2)
+    lengths = [section.L for section in sections]
+    length = sum(lengths)
+    share = [pairs * value / length for value in lengths] if length > 0 else [pairs / count] * count
+    assigned = [int(value) for value in share]
+    remainders = sorted(range(count), key=lambda i: share[i] - assigned[i], reverse=True)
+    for index in remainders[:pairs - sum(assigned)]:
+        assigned[index] += 1
+    for section, extra in zip(sections, assigned, strict=True):
+        section.nseg = 1 + 2 * extra
+    return sum(section.nseg for section in sections)
+
+
+def write_model_summary(output, manifest, overrides, compartments=None):
     summary_path = output / "long_protocol/summary.json"
     summary = json.loads(summary_path.read_text())
     summary["studio_model"] = {"name": manifest.get("model_name"), "revision": manifest.get("model_revision"),
                                "runtime": manifest.get("model_runtime"), "overrides": overrides}
+    if compartments is not None:
+        target = manifest["experiment"]["compartments_per_cell"]
+        counts = list(compartments.values())
+        if len(counts) != len(manifest["experiment"]["simulate"]) or sum(counts) != summary["segments"]:
+            raise RuntimeError("Reported compartment counts differ from the solver")
+        summary["discretization"] = "Odd nseg per section, with additional pairs allocated in proportion to section length"
+        if "original_wrapper_discretization" in summary:
+            summary["original_wrapper_discretization"] = False
+        summary["compartment_counts"] = {
+            "target_per_cell": target, "total": sum(counts),
+            "min_per_cell": min(counts), "max_per_cell": max(counts),
+            "cells_above_target": sum(count > target for count in counts),
+        }
+        summary["compartments_by_cell"] = compartments
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")
 
 
@@ -50,6 +80,7 @@ def run(manifest, output, threads):
                 raise RuntimeError(f"Experiment input changed after submission ({name})")
     runtime = manifest.get("model_runtime", spec["model"])
     overrides = validate_overrides(manifest.get("model_overrides", {}), runtime)
+    compartment_target = spec.get("compartments_per_cell")
     if runtime in POINT_MODELS:
         run_point_model(runtime, manifest, output, threads, overrides)
         write_model_summary(output, manifest, overrides)
@@ -72,18 +103,22 @@ def run(manifest, output, threads):
         load_model = custom.load_custom_model
         simulation.PROFILE = Path(manifest["custom_launcher"]).with_name("cell_no_field.py")
 
-    if overrides:
-        def load_with_overrides(h, neuron):
+    compartments = {}
+    if overrides or compartment_target is not None:
+        def load_with_options(h, neuron):
             source_manifest, base_profile = load_model(h, neuron)
 
             class Profile:
                 def biophys(self, cell):
+                    if compartment_target is not None:
+                        compartments[cell.cell_id] = allocate_compartments(cell.sections, compartment_target)
+                        h.distance(0, 0.5, sec=cell.soma[0])
                     base_profile.biophys(cell)
                     apply_overrides(h, cell, overrides)
 
             return source_manifest, Profile()
 
-        network.load_published_model = simulation.load_published_model = load_with_overrides
+        network.load_published_model = simulation.load_published_model = load_with_options
     elif custom:
         network.load_published_model = simulation.load_published_model = load_model
 
@@ -137,7 +172,8 @@ def run(manifest, output, threads):
         simulation.run(args)
     if custom:
         custom.annotate(output)
-    write_model_summary(output, manifest, overrides)
+    write_model_summary(output, manifest, overrides,
+                        compartments if compartment_target is not None else None)
 
 
 if __name__ == "__main__":

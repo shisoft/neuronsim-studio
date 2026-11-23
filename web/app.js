@@ -1152,6 +1152,9 @@ async function experiment(token) {
     ...spec,
     branches: branchProbes ? spec.branches : [],
     threads: singleThread ? 1 : spec.threads,
+    compartments_per_cell: model.point_model
+      ? null
+      : spec.compartments_per_cell,
   });
   const picker = experimentCellPicker(spec, l23, branchProbes);
   page.innerHTML =
@@ -1171,6 +1174,14 @@ async function experiment(token) {
         spec.model,
       )}</select></label>
       <label>Compute threads<input id="f-threads" type="number" required value="${singleThread ? 1 : spec.threads}" min="1" max="${state.catalog.max_threads}" step="1" ${singleThread ? "readonly" : ""}></label>
+      ${
+        model.point_model
+          ? ""
+          : `<label class="wide-field">Target compartments per cell
+        <input id="f-compartments_per_cell" type="number" min="1" max="2147483647" step="1"
+          value="${esc(spec.compartments_per_cell ?? "")}" placeholder="Model default">
+        <small class="notice">Each cable section keeps at least one compartment and an odd count. Actual counts can vary by cell.</small></label>`
+      }
       ${numberField("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
       ${numberField("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
       ${l23 ? "" : numberField("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, 0.025) + numberField("pulse", "Pulse width (ms)", spec.pulse, 0.025, 1000, 0.025)}
@@ -1206,6 +1217,7 @@ async function experiment(token) {
     "amplitude",
     "weight",
     "threads",
+    ...(model.point_model ? [] : ["compartments_per_cell"]),
     ...(l23 ? [] : ["onset", "pulse"]),
   ];
   const selectedIds = $("#review-cells");
@@ -1265,7 +1277,11 @@ async function experiment(token) {
     (field) =>
       ($("#f-" + field).oninput = (e) => {
         spec[field] =
-          field === "name" ? e.target.value : e.target.valueAsNumber;
+          field === "name"
+            ? e.target.value
+            : field === "compartments_per_cell" && !e.target.value
+              ? null
+              : e.target.valueAsNumber;
         refresh();
       }),
   );
@@ -1288,6 +1304,7 @@ async function experiment(token) {
       ]);
       if (token !== epoch) return;
       spec.model = reference.model;
+      spec.compartments_per_cell = null;
       spec.weight =
         summary.conductance_us ?? summary.synapse_parameters?.weight_us ?? 0.01;
       spec.simulate = info.ids;
@@ -1406,6 +1423,17 @@ function wallTime(run) {
   return `Wall time ${run.elapsed_estimated ? "≈" : ""}${duration}`;
 }
 
+function compartmentUsage(run) {
+  const counts = run?.compartment_counts;
+  if (!counts) return "";
+  const min = fmt(counts.min_per_cell);
+  const perCell =
+    counts.min_per_cell === counts.max_per_cell
+      ? min
+      : `${min}–${fmt(counts.max_per_cell)}`;
+  return `${fmt(counts.total)} compartments · ${perCell} per cell`;
+}
+
 function showJobProgress(job, log) {
   const phase = job.state === "RUNNING" ? jobPhase(log) : null;
   const complete = job.state === "COMPLETED";
@@ -1447,7 +1475,8 @@ function runRows(list) {
         (
           run,
         ) => `<div class="job"><div><strong class="job-name">${esc(run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
-    <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms simulated${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}${wallTime(run) ? ` · ${esc(wallTime(run))}` : ""}</small></div>
+    <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms simulated${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}${wallTime(run) ? ` · ${esc(wallTime(run))}` : ""}</small>
+    ${run.experiment.compartments_per_cell ? `<small>${fmt(run.experiment.compartments_per_cell)} compartments/cell requested${run.compartment_counts ? ` · ${esc(compartmentUsage(run))}` : ""}</small>` : ""}</div>
     ${statePill(run)}<div class="actions">${button("Logs", `data-logs="${run.id}"`, "small")}
     ${button("Duplicate", `data-duplicate="${run.id}"`, "small")}
     ${
@@ -2063,7 +2092,8 @@ async function replay(token) {
     info.ids.map((value, i) => [value, i]),
   );
   state.time = Math.min(state.time, info.duration);
-  const elapsed = wallTime(state.runList.find((run) => run.id === id));
+  const run = state.runList.find((entry) => entry.id === id);
+  const elapsed = wallTime(run);
   const link = (file, label) =>
     `<a class="btn small" href="${resultUrl(id, file)}" download>${label}</a>`;
   page.innerHTML =
@@ -2073,6 +2103,7 @@ async function replay(token) {
         data().name,
         `${fmt(info.ids.length)} recorded cells`,
         `${info.duration} ms simulated`,
+        compartmentUsage(run),
         elapsed,
       ]
         .filter(Boolean)

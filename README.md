@@ -7,6 +7,7 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
 - **Explore** datasets, open individual SWC and skeleton files in 3D, and inspect directed connections and recorded signals.
   The skeleton legend displays and toggles anatomical pre- and postsynaptic endpoints for contacts within the dataset.
 - **Experiment** with a dataset revision, channel model, and parameters. Select which cells to simulate, which to stimulate, and which sites to record. Preview the contacts removed by subsetting before launch.
+  Morphology-based models accept a target compartment count per cell. Studio retains every cable section, uses odd segment counts, and distributes additional pairs by section length. A cell with more sections than the target keeps one compartment per section. Leave the field blank for the model’s default discretization. Completed runs show the actual total and per-cell range.
 - **Runs** shows the scheduler state, progress, logs, results, and cancellation. Duplicating a run creates a new attempt with editable inputs.
   Completed jobs show wall-clock execution time separately from simulated time. Wall time excludes queueing. An approximate value on a historical run comes from its log timestamps.
 - **Replay** synchronizes 3D morphology, spike rasters, and recorded voltage traces on one time cursor. Click a spike to jump to its cell and time.

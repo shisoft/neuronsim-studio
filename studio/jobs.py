@@ -68,6 +68,8 @@ class Jobs:
         ]
         if spec["model"] != defaults["model"]:
             changes.append(f"model {model['name']} ({model['revision']})")
+        if spec["compartments_per_cell"] is not None:
+            changes.append(f"{spec['compartments_per_cell']} compartments/cell")
         for group, label, count in (
             ("simulate", "cells", min(3, sum(cell["eligible"] for cell in data.cells.values()))),
             ("stimulate", "targets", 1),
@@ -106,6 +108,14 @@ class Jobs:
         runtime = model_entry["runtime"]
         if runtime in POINT_MODELS and groups["branches"]:
             raise ValueError("Single-compartment models record soma voltage and spikes")
+        compartment_target = spec.get("compartments_per_cell")
+        if compartment_target is not None:
+            if runtime in POINT_MODELS:
+                raise ValueError("This model uses one compartment per cell")
+            compartment_target = bounded(compartment_target, 1, 2**31 - 1, "Compartments per cell")
+            if int(compartment_target) != compartment_target:
+                raise ValueError("Enter a positive whole number for compartments per cell")
+            compartment_target = int(compartment_target)
         defaults = self.defaults(data.kind)
         duration = bounded(spec.get("duration"), 1, 1000, "Duration")
         if abs(round(duration * 10) - duration * 10) > 1e-9:
@@ -126,6 +136,7 @@ class Jobs:
             raise ValueError("Job name must be printable and at most 80 characters")
         resolved = {"dataset": key, "model": model, **groups, "duration": duration,
                     "onset": onset, "pulse": pulse, "threads": int(threads),
+                    "compartments_per_cell": compartment_target,
                     "amplitude": bounded(spec.get("amplitude"), -5, 5, "Current"),
                     "weight": bounded(spec.get("weight"), 0, 1, "Synaptic conductance")}
         return {**resolved, "name": name or self.automatic_name(data, resolved, model_entry, defaults),
@@ -156,6 +167,8 @@ class Jobs:
             files.append(data.path / "L23_all.csv")
         _, model_sources, model_libraries = self.registry.runtime_files(model["runtime"])
         model_files = model_sources + model_libraries
+        if experiment["compartments_per_cell"] is not None:
+            model_files.append(ROOT / "studio/engine.py")
         manifest = {"id": key, "created": datetime.now(timezone.utc).isoformat(),
                     "engine": str(engine), "experiment": experiment, "dataset_revision": data.revision,
                     "data": str(data.path), "dataset_kind": data.kind, "dataset_name": data.name,
@@ -269,10 +282,19 @@ class Jobs:
                         write(base / "state.json", state)
                 except (RuntimeError, subprocess.TimeoutExpired) as error:
                     state = {"state": "UNKNOWN", "detail": str(error)}
-        if state["state"] == "COMPLETED" and "elapsed_seconds" not in state:
-            timing = self.completed_timing(base)
-            if timing:
-                state.update(timing)
+        if state["state"] == "COMPLETED":
+            updates = {}
+            if "elapsed_seconds" not in state:
+                updates.update(self.completed_timing(base))
+            if meta["experiment"].get("compartments_per_cell") and "compartment_counts" not in state:
+                results = base / ("slurm/results" if self.scheduler == "slurm" else "results")
+                summary_path = results / "long_protocol/summary.json"
+                if summary_path.is_file():
+                    counts = read_json(summary_path).get("compartment_counts")
+                    if counts:
+                        updates["compartment_counts"] = counts
+            if updates:
+                state.update(updates)
                 write(base / "state.json", state)
         info = {**meta, **state, "source": self.scheduler}
         return {k: v for k, v in info.items() if k not in {"engine", "data", "custom_launcher", "input_sha256", "model_sha256"}}
