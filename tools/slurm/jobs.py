@@ -66,10 +66,12 @@ def submit(options, runner_args):
     command = [
         "sbatch", "--parsable", "--nodes=1", f"--ntasks={options.tasks}",
         f"--cpus-per-task={options.cpus}", f"--mem={options.memory}",
-        f"--time={options.time}", "--no-requeue", "--open-mode=append",
+        "--no-requeue", "--open-mode=append",
         f"--job-name={attempt_name}", f"--partition={options.partition}",
         f"--chdir={run}", f"--output={run / 'slurm.out'}", f"--error={run / 'slurm.err'}",
     ]
+    if options.time is not None:
+        command.append(f"--time={options.time}")
     if options.one_thread_per_core:
         command.append("--threads-per-core=1")
     if options.account:
@@ -140,7 +142,7 @@ def main():
     launch.add_argument("--one-thread-per-core", action="store_true", help="Allocate one hardware thread per physical core")
     launch.add_argument("--tasks", type=int, default=1)
     launch.add_argument("--memory", default="4G")
-    launch.add_argument("--time", default="01:00:00")
+    launch.add_argument("--time", help="Override the partition's default wall time")
     launch.add_argument("--mpi-shards", type=Path)
     launch.add_argument("--mpi-plugin", help="MPI plugin reported by srun --mpi=list")
     options = parser.parse_args(args)

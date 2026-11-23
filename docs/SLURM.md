@@ -12,6 +12,8 @@ sudo bash tools/slurm/setup-genoa.sh
 
 The installer provisions Munge, the Slurm controller, the compute daemon, and the single-node `neuronsim` partition. It derives node topology from `slurmd -C`, reserves 10% of physical memory for the host, and enables cgroup CPU and memory enforcement. It checks scheduler health and runs a small allocation as the invoking user. It stops if it finds an existing configuration it does not manage.
 
+Jobs inherit the partition's wall-time policy unless the host JSON sets `time` or a CLI submission passes `--time`. New Genoa installs use `MaxTime=UNLIMITED`. To update an existing Genoa install, use `sudoedit /etc/slurm/slurm.conf` and set `MaxTime=UNLIMITED` on the `PartitionName=neuronsim` line. Apply the edit with `sudo scontrol reconfigure` and confirm it with `scontrol show partition neuronsim`.
+
 ## Submit a smoke run
 
 Run these commands from the Studio checkout on the Slurm node. Set `NEURONSIM_REPO` to the separate engine checkout with its NEURON environment and ModelDB mechanism library built. Set `L23_DATA` to the absolute path of the dataset directory.

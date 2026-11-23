@@ -237,13 +237,14 @@ class Jobs:
         write(base / "state.json", {"state": "QUEUED"})
         if self.scheduler == "slurm":
             spec = manifest["experiment"]
+            walltime = self.settings.get("time")
             try:
                 self.adapter("submit", base, "--repo", str(engine), "--runner", "studio",
                              "--partition", self.settings.get("partition", "neuronsim"),
                              "--cpus", str(spec["threads"]), "--job-name", spec["name"],
                              *(["--one-thread-per-core"] if self.settings.get("physical_cores_only") else []),
                              "--memory", self.settings.get("memory", "12G"),
-                             "--time", self.settings.get("time", "00:30:00"), "--",
+                             *(["--time", str(walltime)] if walltime is not None else []), "--",
                              str(ROOT / "studio/engine.py"), str(base / "manifest.json"))
             except RuntimeError as error:
                 write(base / "state.json", {"state": "SUBMISSION_UNKNOWN", "detail": str(error)})

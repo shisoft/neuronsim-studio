@@ -68,7 +68,7 @@ JobCompType=jobcomp/filetxt
 JobCompLoc=/var/spool/slurmctld/job-completions.log
 MinJobAge=86400
 NodeName=$node NodeAddr=127.0.0.1 $topology RealMemory=$memory State=UNKNOWN
-PartitionName=neuronsim Nodes=$node Default=YES MaxTime=1-00:00:00 State=UP
+PartitionName=neuronsim Nodes=$node Default=YES MaxTime=UNLIMITED State=UP
 CONF
 
 cat >/etc/slurm/cgroup.conf <<CONF
