@@ -364,8 +364,8 @@ function drawMorph() {
   ctx.fillStyle = "#a4b9cc";
   ctx.lineWidth = 1;
   ctx.font = "11px monospace";
-  const x = w - 104,
-    y = h - 20;
+  const x = 18,
+    y = 28 + $(".map-toolbar").offsetHeight;
   ctx.beginPath();
   ctx.moveTo(x, y - 5);
   ctx.lineTo(x, y);
@@ -531,15 +531,18 @@ function viewLegend(replay) {
     dot("Apical", colors[4])
   );
 }
-function viz(replay = false) {
+function viz(replay = false, primary = "", inspector = "", playback = "") {
   const style =
     viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
+  const primaryLabel = replay ? "Signals" : "Cells";
   return `<section class="map-stage panel" aria-labelledby="map-title">
     <div class="viz">
       <canvas id="morph" tabindex="0" aria-label="${replay ? "Rotatable soma map" : "Rotatable neuron morphology"}"></canvas>
       <div class="map-toolbar">
         <h2 id="map-title" class="viz-badge">${style}</h2>
         <div class="row">
+          ${button(primaryLabel, 'id="map-primary-toggle" aria-controls="map-primary" aria-expanded="false"', "small")}
+          ${button("Inspector", 'id="map-inspector-toggle" aria-controls="map-inspector" aria-expanded="false"', "small")}
           ${replay ? "" : button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")}
           ${button("Reset view", 'id="reset"', "small")}
           ${document.fullscreenEnabled ? button("Full screen", 'id="map-fullscreen" aria-pressed="false"', "small") : ""}
@@ -550,6 +553,9 @@ function viz(replay = false) {
       <span>${replay ? "Click to select · Drag to rotate · Scroll to zoom" : viewMode() === "network" ? "Click to select · Double-click for skeleton · Drag to rotate · Scroll to zoom" : "Drag to rotate · Scroll to zoom"}</span>
       <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div>
     </div>
+    <div id="map-primary" class="map-overlay map-primary" hidden>${primary}</div>
+    <aside id="map-inspector" class="map-overlay map-inspector" aria-label="Selected cell details" hidden>${inspector}</aside>
+    ${playback ? `<section class="panel map-overlay replay-controls" aria-label="Playback">${playback}</section>` : ""}
   </section>`;
 }
 function updateMapFullscreen() {
@@ -561,6 +567,43 @@ function updateMapFullscreen() {
 }
 function hookViz() {
   attachMorph();
+  const wide = matchMedia("(min-width: 1051px)");
+  const preferences = (state.mapPanels ||= {});
+  const open = (preferences[state.view] ||= {});
+  const controls = ["primary", "inspector"];
+  const syncPanels = () => {
+    const compactChoice =
+      !wide.matches && open.primary && open.inspector ? open.lastOpened : null;
+    for (const key of controls) {
+      const expanded = compactChoice
+        ? key === compactChoice
+        : (open[key] ?? wide.matches);
+      $("#map-" + key).hidden = !expanded;
+      $("#map-" + key + "-toggle").setAttribute(
+        "aria-expanded",
+        String(expanded),
+      );
+    }
+  };
+  for (const key of controls) {
+    const toggle = $("#map-" + key + "-toggle");
+    toggle.onclick = () => {
+      open[key] = toggle.getAttribute("aria-expanded") !== "true";
+      if (open[key]) open.lastOpened = key;
+      if (open[key] && !wide.matches)
+        open[key === "primary" ? "inspector" : "primary"] = false;
+      syncPanels();
+    };
+  }
+  wide.addEventListener("change", syncPanels);
+  $("#morph").addEventListener(
+    "studio-dispose",
+    () => {
+      wide.removeEventListener("change", syncPanels);
+    },
+    { once: true },
+  );
+  syncPanels();
   if ($("#map-fullscreen")) {
     updateMapFullscreen();
     $("#map-fullscreen").onclick = handle(() =>
@@ -702,9 +745,8 @@ async function explore(token) {
     header(
       "Explore",
       `${data().name} · ${data().revision} · ${fmt(data().cells.length)} cells`,
-      `<div class="row map-page-actions">${button("Browse cells", 'id="browse-cells"')}${button("New experiment", 'id="new-run"', "primary")}</div>`,
-    ) +
-    `${viz()}<div class="map-details explore-details" id="cell-browser">${browserTable()}${cellPanel()}</div>`;
+      button("New experiment", 'id="new-run"', "primary"),
+    ) + viz(false, browserTable(), cellPanel());
   hookViz();
   connectCellPanel();
   updateTable();
@@ -712,10 +754,6 @@ async function explore(token) {
   table.scrollTop = state.cellTableTop || 0;
   table.onscroll = () => {
     state.cellTableTop = table.scrollTop;
-  };
-  $("#browse-cells").onclick = () => {
-    $("#cell-browser").scrollIntoView({ block: "start" });
-    $("#search").focus({ preventScroll: true });
   };
   $("#new-run").onclick = () => route("experiment");
   $("#search").oninput = (e) => {
@@ -1883,11 +1921,11 @@ async function replay(token) {
     header(
       "Replay",
       `${data().name} · ${fmt(info.ids.length)} recorded cells · ${info.duration} ms`,
-      `<div class="row map-page-actions">${selectResult("replay-run", "Recorded run", choices, id)}${button("View signals", 'id="view-signals"')}</div>`,
+      `<div class="map-page-actions">${selectResult("replay-run", "Recorded run", choices, id)}</div>`,
     ) +
-    `${viz(true)}
-    <section class="panel replay-controls" aria-label="Playback">${playbackControls(info.duration)}</section>
-    <div class="map-details replay-signals" id="replay-signals">
+    viz(
+      true,
+      `<div class="replay-signals">
     ${panel(
       "Spike raster",
       '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster" title="Scroll to zoom · Drag to pan · Click a spike to inspect"></canvas>',
@@ -1902,23 +1940,24 @@ async function replay(token) {
       `Soma voltage <span class="trace-root mono muted">${esc(root)}</span>`,
       `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}" title="Scroll to zoom · Drag to pan"></canvas>`,
     )}
-    </div><div class="map-details replay-details">${panel(
-      "Recording",
-      `<div class="panel-body">
+    </div>`,
+      `${panel(
+        "Recording",
+        `<div class="panel-body">
       <div class="kicker">Selected cell</div><div class="mono meta-id">${root}</div>
       <div class="pillrow"><span class="pill ${trace.recorded ? "ok" : "warn"}">${trace.recorded ? "Soma recorded" : "Soma unavailable"}</span></div>
       <p class="notice">${trace.recorded ? `${fmt(trace.spikes.length)} recorded spikes · ${fmt(info.samples)} time samples` : "This cell has no voltage trace in the selected run."}</p>
       <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Run settings")}
       ${info.branches.length ? link("branch_recordings.npz", "Branch NPZ") : ""}
       ${state.runList.some((job) => job.id === id) ? link("manifest.json", "Experiment manifest") : ""}</div></div>`,
-    )}${cellPanel()}</div>`;
+      )}${cellPanel()}`,
+      playbackControls(info.duration),
+    );
   $("#replay-run").onchange = (e) => {
     state.replayId = e.target.value;
     state.time = 0;
     render();
   };
-  $("#view-signals").onclick = () =>
-    $("#replay-signals").scrollIntoView({ block: "start" });
   hookViz();
   connectCellPanel();
   hookSelects();
