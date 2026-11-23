@@ -28,7 +28,7 @@ POINT_MODELS = {
     },
     "lif": {
         "name": "Leaky integrate-and-fire (LIF)",
-        "solver": "NumPy fixed-step",
+        "solver": "NEURON fixed-step LIF",
         "parameters": LIF_DEFAULTS,
     },
 }
@@ -54,6 +54,15 @@ def wiring(source, kind, roots):
                 if row["root_id"] in roots:
                     inhibitory[roots[row["root_id"]]] = row["ei_class"] == "I"
     return pairs, inhibitory
+
+
+def receptor(h, sections, receptors, post, polarity):
+    key = (post, polarity)
+    if key not in receptors:
+        synapse = h.Exp2Syn(sections[post](0.5))
+        synapse.tau1, synapse.tau2, synapse.e = RISE_MS, DECAY_MS, REVERSALS[polarity]
+        receptors[key] = synapse
+    return receptors[key]
 
 
 def run_hh(ids, pairs, inhibitory, spec, parameters, threads):
@@ -90,13 +99,8 @@ def run_hh(ids, pairs, inhibitory, spec, parameters, threads):
     receptors = {}
     connections = []
     for (pre, post), count in pairs.items():
-        polarity = int(inhibitory[pre])
-        key = (post, polarity)
-        if key not in receptors:
-            synapse = h.Exp2Syn(sections[post](0.5))
-            synapse.tau1, synapse.tau2, synapse.e = RISE_MS, DECAY_MS, REVERSALS[polarity]
-            receptors[key] = synapse
-        connection = pc.gid_connect(pre, receptors[key])
+        synapse = receptor(h, sections, receptors, post, int(inhibitory[pre]))
+        connection = pc.gid_connect(pre, synapse)
         connection.delay, connection.weight[0] = DELAY_MS, count * spec["weight"]
         connections.append(connection)
 
@@ -119,63 +123,82 @@ def run_hh(ids, pairs, inhibitory, spec, parameters, threads):
 
 
 def run_lif(ids, pairs, inhibitory, spec, parameters):
-    size = len(ids)
-    targets = np.isin(ids, spec["stimulate"]) * spec["amplitude"]
-    voltage = np.full(size, parameters["rest_mv"], dtype=float)
-    refractory_until = np.zeros(size, dtype=int)
-    steps = round(spec["duration"] / DT)
-    delay = round(DELAY_MS / DT)
-    refractory_steps = round(parameters["refractory_ms"] / DT)
-    conductance = np.zeros((2, size))
-    rising = np.zeros_like(conductance)
-    pending = np.zeros((delay + 1, 2, size))
-    decay_factor = np.exp(-DT / DECAY_MS)
-    rise_factor = np.exp(-DT / RISE_MS)
-    peak = RISE_MS * DECAY_MS / (DECAY_MS - RISE_MS) * np.log(DECAY_MS / RISE_MS)
-    scale = 1 / (np.exp(-peak / DECAY_MS) - np.exp(-peak / RISE_MS))
-    outgoing = [[] for root in ids]
-    for (pre, post), count in pairs.items():
-        outgoing[pre].append((post, count * spec["weight"] * scale))
+    from neuron import h
 
+    h.load_file("stdrun.hoc")
+    pc = h.ParallelContext()
+    pc.nthread(1)
+    h.CVode().active(0)
+    h.secondorder = 0
+    h.dt, h.steps_per_ms = DT, 1 / DT
+    size = len(ids)
+    sections = [h.Section(name=f"lif_{index}") for index in range(size)]
+    stimuli = []
+    targets = set(spec["stimulate"])
+    for root, section in zip(ids, sections, strict=True):
+        section.L = section.diam = 20
+        segment = section(0.5)
+        area = segment.area()
+        section.insert("pas")
+        # Convert total nF and µS into NEURON's membrane densities.
+        section.cm = parameters["capacitance_nf"] / (area * 1e-5)
+        segment.pas.g = parameters["leak_us"] / (area * 0.01)
+        segment.pas.e = parameters["rest_mv"]
+        if root in targets:
+            clamp = h.IClamp(segment)
+            clamp.delay, clamp.dur, clamp.amp = spec["onset"], spec["pulse"], spec["amplitude"]
+            stimuli.append(clamp)
+
+    receptors = {}
+    outgoing = [[] for _ in ids]
+    for (pre, post), count in pairs.items():
+        synapse = receptor(h, sections, receptors, post, int(inhibitory[pre]))
+        connection = h.NetCon(None, synapse)
+        connection.weight[0] = count * spec["weight"]
+        outgoing[pre].append(connection)
+
+    h.finitialize(parameters["rest_mv"])
+    pointers, buffer = h.PtrVector(size), h.Vector(size)
+    for index, section in enumerate(sections):
+        pointers.pset(index, section(0.5)._ref_v)
+    voltage = buffer.as_numpy()
+    pointers.gather(buffer)
+    steps = round(spec["duration"] / DT)
     samples = steps // STRIDE + 1
     times = np.arange(samples) * DT * STRIDE
     recordings = np.empty((size, samples))
     recordings[:, 0] = voltage
     spike_times, spike_roots = [], []
-    leak = parameters["leak_us"]
-    onset, end = spec["onset"], spec["onset"] + spec["pulse"]
+    refractory_until = np.zeros(size, dtype=int)
+    refractory_steps = round(parameters["refractory_ms"] / DT)
     started = time.perf_counter()
-    for step in range(steps):
-        t = step * DT
-        due = pending[step % len(pending)]
-        conductance += due
-        rising += due
-        due.fill(0)
-        excitation, inhibition = np.maximum(conductance - rising, 0)
-        total = leak + excitation + inhibition
-        current = targets * (max(0, min(t + DT, end) - max(t, onset)) / DT)
-        equilibrium = (leak * parameters["rest_mv"] + excitation * REVERSALS[0]
-                       + inhibition * REVERSALS[1] + current) / total
-        move = (equilibrium - voltage) * -np.expm1(-total * DT / parameters["capacitance_nf"])
-        voltage += move * (step >= refractory_until)
-        fired = np.flatnonzero(voltage >= parameters["threshold_mv"])
-        for index in fired:
+    for step in range(1, steps + 1):
+        h.fadvance()
+        pointers.gather(buffer)
+        held = step <= refractory_until
+        fired = ~held & (voltage >= parameters["threshold_mv"])
+        for index in np.flatnonzero(fired):
             spike_roots.append(ids[index])
-            spike_times.append((step + 1) * DT)
-            for post, weight in outgoing[index]:
-                pending[(step + 1 + delay) % len(pending), int(inhibitory[index]), post] += weight
-        refractory_until[fired] = step + 1 + refractory_steps
-        voltage[fired] = parameters["reset_mv"]
-        conductance *= decay_factor
-        rising *= rise_factor
-        if (step + 1) % STRIDE == 0:
-            recordings[:, (step + 1) // STRIDE] = voltage
-        if (step + 1) % round(10 / DT) == 0 or step + 1 == steps:
-            print(f"long_protocol: {(step + 1) * DT:g}/{spec['duration']:g} ms; solve {time.perf_counter() - started:.2f} s", flush=True)
+            spike_times.append(step * DT)
+            for connection in outgoing[index]:
+                connection.event(h.t + DELAY_MS)
+        refractory_until[fired] = step + refractory_steps
+        # Apply the LIF reset at the fixed-step boundary. Synaptic states
+        # continue evolving in NEURON throughout the refractory period.
+        reset = held | fired
+        if reset.any():
+            voltage[reset] = parameters["reset_mv"]
+            pointers.scatter(buffer)
+        if step % STRIDE == 0:
+            recordings[:, step // STRIDE] = voltage
+        if step % round(10 / DT) == 0 or step == steps:
+            print(f"long_protocol: {step * DT:g}/{spec['duration']:g} ms; solve {time.perf_counter() - started:.2f} s", flush=True)
     return times, recordings, np.asarray(spike_times), np.asarray(spike_roots, dtype=str)
 
 
 def run(runtime, manifest, output, threads, overrides):
+    import neuron
+
     spec = manifest["experiment"]
     ids = sorted(spec["simulate"])
     kind = manifest.get("dataset_kind", spec["dataset"])
@@ -186,15 +209,11 @@ def run(runtime, manifest, output, threads, overrides):
         parameters["gl_s_cm2"] *= parameters.pop("passive_leak_scale", 1)
     print(f"Starting fixed-step simulation for {len(ids)} cells · {model['solver']}", flush=True)
     if runtime == "hh":
-        import neuron
-
         threads = min(threads, len(ids))
         result = run_hh(ids, pairs, inhibitory, spec, parameters, threads)
-        solver_version = neuron.__version__
     else:
         threads = 1
         result = run_lif(ids, pairs, inhibitory, spec, parameters)
-        solver_version = np.__version__
     times, voltage, spike_times, spike_roots = result
     if not np.isfinite(voltage).all() or len(times) != round(spec["duration"] / (DT * STRIDE)) + 1:
         raise RuntimeError("Invalid point model recording")
@@ -205,7 +224,7 @@ def run(runtime, manifest, output, threads, overrides):
     summary = {
         "neurons": len(ids), "segments": len(ids), "threads": threads,
         "duration_ms": spec["duration"], "dt_ms": DT, "record_interval_ms": DT * STRIDE,
-        "solver": model["solver"], "solver_version": solver_version, "point_model_parameters": parameters,
+        "solver": model["solver"], "solver_version": neuron.__version__, "point_model_parameters": parameters,
         "anatomical_contact_count": pairs.total(), "directed_pairs": len(pairs),
         "conductance_us": spec["weight"], "recorded_neuronal_spikes": len(spike_times),
         "synapse_parameters": {"rise_ms": RISE_MS, "decay_ms": DECAY_MS, "delay_ms": DELAY_MS,

@@ -61,7 +61,8 @@ class Registry:
             },
             "models": {
                 key: {"id": key, "runtime": key, "name": runtime["name"],
-                      "revision": "241165" if key == "published" else "Classic" if key in POINT_MODELS else "Host installation",
+                      "revision": {"published": "241165", "hh": "Classic",
+                                   "lif": "Classic · NEURON"}.get(key, "Host installation"),
                       "notes": ("Single-compartment baseline · " + POINT_MODELS[key]["solver"]
                                 if key in POINT_MODELS else ""), "archived": False}
                 for key, runtime in self.runtimes.items() if key in MODEL_NAMES
