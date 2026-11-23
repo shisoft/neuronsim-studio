@@ -700,6 +700,16 @@ input[type="range"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
+.compare-recordings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.compare-recordings select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 .references {
   display: flex;
   flex-wrap: wrap;
@@ -783,8 +793,9 @@ input[type="range"] {
     padding: 18px 12px;
   }
   .layout,
-  .compare-grid {
-    grid-template-columns: 1fr;
+  .compare-grid,
+  .compare-recordings {
+    grid-template-columns: minmax(0, 1fr);
   }
   .page-head {
     align-items: flex-start;
@@ -806,6 +817,32 @@ input[type="range"] {
   }
   .job .actions {
     grid-column: 1/-1;
+  }
+}
+@media (max-width: 640px) {
+  .sidebar nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.25fr);
+    overflow: visible;
+  }
+  .sidebar nav a {
+    gap: 5px;
+    padding-inline: 5px;
+  }
+  .sidebar nav i {
+    width: auto;
+    font-size: 16px;
+  }
+  .top-label,
+  .topbar .separator {
+    display: none;
+  }
+  .dataset-picker select {
+    max-width: min(245px, 64vw);
+    text-overflow: ellipsis;
+  }
+  .page-head {
+    flex-wrap: wrap;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1229,14 +1266,14 @@ input[type="range"] {
 .map-stage {
   --overlay-gap: 12px;
   --inspector-width: clamp(238px, 24%, 320px);
-  --footer-space: 46px;
+  --overlay-top: calc(var(--toolbar-space, 45px) + var(--overlay-gap));
+  --overlay-bottom: calc(
+    var(--footer-space, 41px) + var(--playback-space, 0px) + var(--overlay-gap)
+  );
   position: relative;
   display: flex;
   flex-direction: column;
   height: max(430px, calc(100svh - 163px));
-}
-.map-stage:has(.replay-controls) {
-  --playback-space: 62px;
 }
 .map-stage .viz {
   flex: 1;
@@ -1269,6 +1306,39 @@ input[type="range"] {
   pointer-events: auto;
   background: #14233bf0;
 }
+.map-camera-controls,
+.touch-map-hint {
+  display: none;
+}
+.map-camera-controls button {
+  min-width: 34px;
+  min-height: 34px;
+}
+.map-camera-controls [aria-pressed="true"] {
+  border-color: #397e76;
+  color: #b9f7e9;
+  background: #18353d;
+}
+@media (pointer: coarse) {
+  .mouse-map-hint {
+    display: none;
+  }
+  .touch-map-hint {
+    display: inline;
+  }
+  .map-camera-controls {
+    display: flex;
+  }
+  .map-toolbar .map-camera-controls {
+    flex-basis: 100%;
+    justify-content: flex-end;
+  }
+  .stimulus-map-stage .map-camera-controls {
+    position: absolute;
+    top: 9px;
+    right: 9px;
+  }
+}
 .map-footer {
   position: absolute;
   inset: auto 0 0;
@@ -1295,9 +1365,6 @@ input[type="range"] {
   color: var(--muted);
   opacity: 0.65;
 }
-.map-stage:has(.synapse-toggle) {
-  --footer-space: 66px;
-}
 .map-overlay {
   position: absolute;
   z-index: 1;
@@ -1317,17 +1384,21 @@ input[type="range"] {
 .map-primary {
   left: var(--overlay-gap);
   right: var(--overlay-gap);
-  bottom: calc(var(--footer-space) + var(--playback-space, 0px));
-  max-height: min(41%, 300px);
+  bottom: var(--overlay-bottom);
+  max-height: min(
+    41%,
+    300px,
+    calc(100% - var(--overlay-top) - var(--overlay-bottom))
+  );
   overflow: auto;
 }
 .map-stage:has(.map-inspector:not([hidden])) .map-primary {
   right: calc(var(--inspector-width) + 2 * var(--overlay-gap));
 }
 .map-inspector {
-  top: 55px;
+  top: var(--overlay-top);
   right: var(--overlay-gap);
-  bottom: calc(var(--footer-space) + var(--playback-space, 0px));
+  bottom: var(--overlay-bottom);
   width: var(--inspector-width);
   display: grid;
   align-content: start;
@@ -1381,7 +1452,7 @@ th[aria-sort] .cell-sort span {
 .replay-controls {
   left: var(--overlay-gap);
   right: var(--overlay-gap);
-  bottom: var(--footer-space);
+  bottom: var(--footer-space, 41px);
 }
 .replay-controls .transport {
   border-top: 0;
@@ -1424,14 +1495,7 @@ th[aria-sort] .cell-sort span {
 @media (max-width: 640px) {
   .map-stage {
     --overlay-gap: 7px;
-    --footer-space: 78px;
     height: max(510px, calc(100svh - 212px));
-  }
-  .map-stage:has(.replay-controls) {
-    --playback-space: 112px;
-  }
-  .map-stage:has(.synapse-toggle) {
-    --footer-space: 106px;
   }
   .map-page-actions > label > span {
     display: none;
@@ -1442,12 +1506,6 @@ th[aria-sort] .cell-sort span {
   .map-toolbar .btn.small {
     padding: 4px 6px;
     font-size: 12px;
-  }
-  .map-inspector {
-    top: 85px;
-  }
-  .map-primary {
-    max-height: 43%;
   }
   .replay-signals {
     grid-template-columns: minmax(0, 1fr);

@@ -437,10 +437,33 @@ async function pickSoma(root, time) {
   drawMorph();
 }
 
+function mapCameraControls() {
+  return `<div class="row map-camera-controls" role="group" aria-label="Map camera">
+    ${button("−", 'type="button" data-map-zoom="-1" aria-label="Zoom out"', "small")}
+    ${button("+", 'type="button" data-map-zoom="1" aria-label="Zoom in"', "small")}
+    ${button("Rotate", 'type="button" data-map-rotate aria-pressed="false" aria-label="Rotate when dragging"', "small")}
+  </div>`;
+}
+function connectMapCamera(root, zoom) {
+  const rotate = root.querySelector("[data-map-rotate]");
+  rotate.onclick = () =>
+    rotate.setAttribute(
+      "aria-pressed",
+      String(rotate.getAttribute("aria-pressed") !== "true"),
+    );
+  root.querySelectorAll("[data-map-zoom]").forEach((control) => {
+    control.onclick = () => zoom(1.3 ** Number(control.dataset.mapZoom));
+  });
+  return () => rotate.getAttribute("aria-pressed") === "true";
+}
 function attachMorph() {
   viewCanvas = $("#morph");
   if (!viewCanvas) return;
   const capture = viewCanvas;
+  const rotateDrag = connectMapCamera($(".map-toolbar"), (factor) => {
+    state.zoom = clamp(state.zoom * factor, 0.35, 6);
+    drawMorph();
+  });
   const resize = new ResizeObserver(() => drawMorph());
   resize.observe(capture);
   capture.addEventListener("studio-dispose", () => resize.disconnect(), {
@@ -466,7 +489,7 @@ function attachMorph() {
     drag.x = e.clientX;
     drag.y = e.clientY;
     drag.moved = true;
-    if (e.shiftKey) {
+    if (e.shiftKey || rotateDrag()) {
       state.yaw += dx * 0.011;
       state.pitch += dy * 0.011;
     } else {
@@ -607,10 +630,11 @@ function viz(replay = false, primary = "", inspector = "", playback = "") {
           ${button("Reset view", 'id="reset"', "small")}
           ${document.fullscreenEnabled ? button("Full screen", 'id="map-fullscreen" aria-pressed="false"', "small") : ""}
         </div>
+        ${mapCameraControls()}
       </div>
     </div>
     <div class="viz-footer map-footer">
-      <span id="map-gestures">${selectionHint}Drag to pan · Shift-drag to rotate · Scroll to zoom</span>
+      <span id="map-gestures"><span class="mouse-map-hint">${selectionHint}Drag to pan · Shift-drag to rotate · Scroll to zoom</span><span class="touch-map-hint">${viewMode() === "network" ? "Tap to select · " : ""}Drag to pan or rotate</span></span>
       <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div>
     </div>
     <div id="map-primary" class="map-overlay map-primary" hidden>${primary}</div>
@@ -667,10 +691,31 @@ function hookViz() {
     };
   }
   wide.addEventListener("change", syncPanels);
+  const stage = $(".map-stage");
+  const toolbar = stage.querySelector(".map-toolbar");
+  const footer = stage.querySelector(".map-footer");
+  const playback = stage.querySelector(".replay-controls");
+  const syncOverlaySpacing = () => {
+    stage.style.setProperty(
+      "--toolbar-space",
+      `${toolbar.offsetTop + toolbar.offsetHeight}px`,
+    );
+    stage.style.setProperty("--footer-space", `${footer.offsetHeight}px`);
+    stage.style.setProperty(
+      "--playback-space",
+      `${playback?.offsetHeight ?? 0}px`,
+    );
+  };
+  const overlays = new ResizeObserver(syncOverlaySpacing);
+  [toolbar, footer, playback]
+    .filter(Boolean)
+    .forEach((item) => overlays.observe(item));
+  syncOverlaySpacing();
   $("#morph").addEventListener(
     "studio-dispose",
     () => {
       wide.removeEventListener("change", syncPanels);
+      overlays.disconnect();
     },
     { once: true },
   );
@@ -973,6 +1018,10 @@ function connectStimulusMap(spec, onPick) {
       draw();
     });
   }
+  const rotateDrag = connectMapCamera(dialog, (factor) => {
+    camera.zoom = clamp(camera.zoom * factor, 0.35, 24);
+    redraw();
+  });
   $("#open-stimulus-map").onclick = () => {
     points = spec.simulate.map((root) => ({ cell: data().index[root] }));
     geometry = makeTransform(points.map(({ cell }) => cell.position));
@@ -1020,7 +1069,7 @@ function connectStimulusMap(spec, onPick) {
       y: event.clientY,
       moved: true,
     };
-    if (event.shiftKey) {
+    if (event.shiftKey || rotateDrag()) {
       camera.yaw += dx * 0.011;
       camera.pitch += dy * 0.011;
     } else {
@@ -1119,8 +1168,8 @@ function experimentCellPicker(spec, l23, branchProbes) {
         ${button("Reset view", 'type="button" id="reset-stimulus-map"', "small")}
         ${button('Close <span aria-hidden="true">×</span>', 'type="button" id="close-stimulus-map"', "small primary")}
       </div></div>
-      <div class="viz stimulus-map-stage"><canvas id="stimulus-map" tabindex="0" aria-label="Soma map of included cells" aria-describedby="stimulus-map-help"></canvas></div>
-      <div class="viz-footer"><span id="stimulus-map-help">${l23 ? "Click a soma to choose it" : "Click a soma to toggle it"} · Drag to pan · Shift-drag to rotate · Scroll to zoom</span>
+      <div class="viz stimulus-map-stage"><canvas id="stimulus-map" tabindex="0" aria-label="Soma map of included cells" aria-describedby="stimulus-map-help"></canvas>${mapCameraControls()}</div>
+      <div class="viz-footer"><span id="stimulus-map-help"><span class="mouse-map-hint">${l23 ? "Click a soma to choose it" : "Click a soma to toggle it"} · Drag to pan · Shift-drag to rotate · Scroll to zoom</span><span class="touch-map-hint">${l23 ? "Tap a soma to choose it" : "Tap a soma to toggle it"} · Drag to pan or rotate</span></span>
         <span id="stimulus-map-count" role="status"></span></div>
       <div class="viz-footer"><div class="key"><span style="--key:${somaColors.E}">Excitatory</span><span style="--key:${somaColors.I}">Inhibitory</span><span style="--key:${somaColors.unknown}">E/I unknown</span><span style="--key:#ffd38f">Selected</span></div>
         <span id="stimulus-map-hover" class="mono"></span></div>
@@ -2629,7 +2678,7 @@ async function compare(token) {
   );
   page.innerHTML =
     header("Compare", `${data().name} · ${fmt(paired.length)} matched cells`) +
-    `<div class="stack">${panel("Select recordings", `<div class="panel-body filters">${selectResult("compare-a", "Run A", choices, a)}${selectResult("compare-b", "Run B", choices, b)}</div>`)}
+    `<div class="stack">${panel("Select recordings", `<div class="panel-body compare-recordings">${selectResult("compare-a", "Run A", choices, a)}${selectResult("compare-b", "Run B", choices, b)}</div>`)}
     <div class="compare-grid">${summaryRows}</div>
     ${
       differences.length
