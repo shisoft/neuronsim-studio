@@ -11,6 +11,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import uuid
 
 from .catalog import ROOT, read_json, write
@@ -203,6 +204,7 @@ class Jobs:
                 with self.lock:
                     if read_json(path)["state"] == "CANCELLED":
                         return
+                    started = time.monotonic()
                     child = subprocess.Popen(
                         [str(python), "-u", str(ROOT / "studio/engine.py"), str(base / "manifest.json"),
                          "--output", str(work), "--threads", str(threads)],
@@ -220,7 +222,7 @@ class Jobs:
                     write(path, {"state": "FAILED", "detail": f"Engine exited with status {code}. See the job log."})
                     return
                 work.rename(base / "results")
-                write(path, {"state": "COMPLETED"})
+                write(path, {"state": "COMPLETED", "elapsed_seconds": time.monotonic() - started})
         except OSError as error:
             with self.lock:
                 if read_json(path)["state"] != "CANCELLED":
@@ -230,6 +232,26 @@ class Jobs:
         if not re.fullmatch(r"[0-9a-f]{32}", key) or not (self.root / key / "manifest.json").is_file():
             raise KeyError("Unknown run")
         return self.root / key
+
+    def completed_timing(self, base):
+        slurm = self.scheduler == "slurm"
+        timing = base / "slurm/results/execution.json"
+        if slurm and timing.is_file():
+            return read_json(timing)
+
+        # Older attempts did not store execution timing. The worker/scheduler
+        # opened the log at startup, and its final write preceded completion.
+        log = base / ("slurm/slurm.out" if slurm else "local.log")
+        try:
+            ended = log.stat().st_mtime
+            stat = subprocess.run(["stat", "--format=%w", "--", str(log)],
+                                  capture_output=True, text=True, check=True, timeout=2)
+            started = datetime.fromisoformat(stat.stdout.strip()).timestamp()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return {}
+        if started <= ended:
+            return {"elapsed_seconds": ended - started, "elapsed_estimated": True}
+        return {}
 
     def info(self, key):
         base = self.base(key)
@@ -247,6 +269,11 @@ class Jobs:
                         write(base / "state.json", state)
                 except (RuntimeError, subprocess.TimeoutExpired) as error:
                     state = {"state": "UNKNOWN", "detail": str(error)}
+        if state["state"] == "COMPLETED" and "elapsed_seconds" not in state:
+            timing = self.completed_timing(base)
+            if timing:
+                state.update(timing)
+                write(base / "state.json", state)
         info = {**meta, **state, "source": self.scheduler}
         return {k: v for k, v in info.items() if k not in {"engine", "data", "custom_launcher", "input_sha256", "model_sha256"}}
 

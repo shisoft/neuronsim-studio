@@ -1383,11 +1383,36 @@ function jobPhase(log) {
   return null;
 }
 
+function wallTime(run) {
+  const seconds = run?.elapsed_seconds;
+  if (run?.state !== "COMPLETED" || !Number.isFinite(seconds) || seconds < 0)
+    return "";
+  const rounded = Math.round(seconds);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  const remainder = rounded % 60;
+  const duration =
+    seconds < 1
+      ? seconds < 0.001
+        ? "<1 ms"
+        : `${Math.round(seconds * 1000)} ms`
+      : [
+          hours && `${hours}h`,
+          minutes && `${minutes}m`,
+          remainder && `${remainder}s`,
+        ]
+          .filter(Boolean)
+          .join(" ");
+  return `Wall time ${run.elapsed_estimated ? "≈" : ""}${duration}`;
+}
+
 function showJobProgress(job, log) {
   const phase = job.state === "RUNNING" ? jobPhase(log) : null;
   const complete = job.state === "COMPLETED";
   const label = complete
-    ? "Completed · Recordings ready"
+    ? ["Completed", "Recordings ready", wallTime(job)]
+        .filter(Boolean)
+        .join(" · ")
     : phase?.label || job.detail || job.state;
   const status = $("#job-progress");
   if (status.textContent !== label) status.textContent = label;
@@ -1422,7 +1447,7 @@ function runRows(list) {
         (
           run,
         ) => `<div class="job"><div><strong class="job-name">${esc(run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
-    <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}</small></div>
+    <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms simulated${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}${wallTime(run) ? ` · ${esc(wallTime(run))}` : ""}</small></div>
     ${statePill(run)}<div class="actions">${button("Logs", `data-logs="${run.id}"`, "small")}
     ${button("Duplicate", `data-duplicate="${run.id}"`, "small")}
     ${
@@ -2038,12 +2063,20 @@ async function replay(token) {
     info.ids.map((value, i) => [value, i]),
   );
   state.time = Math.min(state.time, info.duration);
+  const elapsed = wallTime(state.runList.find((run) => run.id === id));
   const link = (file, label) =>
     `<a class="btn small" href="${resultUrl(id, file)}" download>${label}</a>`;
   page.innerHTML =
     header(
       "Replay",
-      `${data().name} · ${fmt(info.ids.length)} recorded cells · ${info.duration} ms`,
+      [
+        data().name,
+        `${fmt(info.ids.length)} recorded cells`,
+        `${info.duration} ms simulated`,
+        elapsed,
+      ]
+        .filter(Boolean)
+        .join(" · "),
       `<div class="map-page-actions">${selectResult("replay-run", "Recorded run", choices, id)}</div>`,
     ) +
     viz(

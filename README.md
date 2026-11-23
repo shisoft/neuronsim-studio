@@ -8,6 +8,7 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
   The skeleton legend displays and toggles anatomical pre- and postsynaptic endpoints for contacts within the dataset.
 - **Experiment** with a dataset revision, channel model, and parameters. Select which cells to simulate, which to stimulate, and which sites to record. Preview the contacts removed by subsetting before launch.
 - **Runs** shows the scheduler state, progress, logs, results, and cancellation. Duplicating a run creates a new attempt with editable inputs.
+  Completed jobs show wall-clock execution time separately from simulated time. Wall time excludes queueing. An approximate value on a historical run comes from its log timestamps.
 - **Replay** synchronizes 3D morphology, spike rasters, and recorded voltage traces on one time cursor. Click a spike to jump to its cell and time.
   The Soma map colors each recorded cell by voltage and marks spikes from the last simulated millisecond.
 - **Compare** aligns saved recordings and shows the settings that differ. Rank cells by connectivity, response latency, spike count, or changes between runs.

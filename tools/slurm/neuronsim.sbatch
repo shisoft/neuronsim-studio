@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Linux uptime supplies a monotonic clock with centisecond resolution.
+read -r started _ < /proc/uptime
 
 # The submitter creates a private directory for each attempt. Keep partial
 # results separate until the runner and, where applicable, MPI merge succeed.
@@ -57,5 +59,10 @@ if not summaries or any(
     raise SystemExit("No complete recording sets to publish")
 PY
 fi
+read -r finished _ < /proc/uptime
+elapsed_cs=$(( 10#${finished/./} - 10#${started/./} ))
+printf '{"elapsed_seconds": %d.%02d}\n' \
+    "$((elapsed_cs / 100))" "$((elapsed_cs % 100))" \
+    > "$work/results/execution.json"
 mv -T "$work/results" "$run/results"
 echo "NeuronSim results ready"
