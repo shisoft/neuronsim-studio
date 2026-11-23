@@ -2343,7 +2343,7 @@ function runtimeDetails(runtime) {
     <dt>Runtime folder</dt><dd class="mono">${esc(runtime.folder)}</dd>
     <dt>Python</dt><dd class="mono">${esc(runtime.python)}</dd>
     ${
-      runtime.point_model
+      runtime.built_in
         ? ""
         : `<dt>Mechanisms</dt><dd>${fmt(runtime.mechanism_count)} MOD files</dd>
     <dt>Compiled library</dt><dd class="mono">${esc(runtime.libraries.join(", ") || "Unavailable")}</dd>`
@@ -2383,7 +2383,7 @@ function runtimeCatalog(inventory, token) {
   const entries = runtimes
     .map(
       (runtime) => `<div class="catalog-item">
-    <div class="catalog-entry"><strong>${esc(runtime.name)}</strong><p>${esc(runtime.entrypoint)}${runtime.point_model ? "" : ` · ${fmt(runtime.mechanism_count)} MOD files`}</p></div>
+    <div class="catalog-entry"><strong>${esc(runtime.name)}</strong><p>${esc(runtime.entrypoint)}${runtime.built_in ? "" : ` · ${fmt(runtime.mechanism_count)} MOD files`}</p></div>
     <span class="pill ${runtime.available ? "ok" : "warn"}">${runtime.available ? "Ready" : "Unavailable"}</span>
     ${button("Inspect", `data-runtime="${esc(runtime.id)}" aria-pressed="${selected?.id === runtime.id}"`, "small")}</div>`,
     )

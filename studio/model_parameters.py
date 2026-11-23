@@ -37,7 +37,7 @@ PARAMETERS.update({
 
 
 def runtime_parameters(runtime):
-    if runtime == "hh":
+    if runtime in {"hh", "hh-multicompartment"}:
         return MORPHOLOGY_PARAMETERS - {"dendritic_ih_scale"}
     if runtime == "lif":
         return LIF_DEFAULTS.keys()

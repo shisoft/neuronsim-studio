@@ -6,6 +6,7 @@ from threading import RLock
 from uuid import uuid4
 
 from .catalog import Dataset, read_json, write
+from .hh_morphology import MODEL as HH_MORPHOLOGY, RUNTIME as HH_MORPHOLOGY_RUNTIME
 from .model_parameters import PARAMETERS, runtime_parameters, validate_overrides
 from .point_models import POINT_MODELS
 
@@ -14,10 +15,12 @@ DATA_KINDS = {
     "minnie": ("Minnie cortical column", "Wiring v943 · skeletons v661"),
     "l23": ("Layer 2/3 archive", "October 2026 archive"),
 }
+BUILTIN_MODELS = {**POINT_MODELS, HH_MORPHOLOGY_RUNTIME: HH_MORPHOLOGY}
 MODEL_NAMES = {
     "published": "ModelDB 241165 · cACint209",
     "downloaded": "Downloaded regional mechanisms",
-    **{key: model["name"] for key, model in POINT_MODELS.items()},
+    **{key: model["name"] for key, model in BUILTIN_MODELS.items()},
+    "hh": "Hodgkin–Huxley (H–H) · single compartment",
 }
 
 
@@ -45,8 +48,8 @@ class Registry:
             self.runtimes["downloaded"] = {
                 "name": MODEL_NAMES["downloaded"], "launcher": settings["custom_launcher"],
             }
-        self.runtimes.update({key: {"name": model["name"], "launcher": None}
-                              for key, model in POINT_MODELS.items()})
+        self.runtimes.update({key: {"name": MODEL_NAMES[key], "launcher": None}
+                              for key in BUILTIN_MODELS})
         self.runtimes.update({
             key: runtime for key, runtime in settings.get("model_runtimes", {}).items()
             if key not in MODEL_NAMES and runtime.get("launcher")
@@ -62,9 +65,12 @@ class Registry:
             "models": {
                 key: {"id": key, "runtime": key, "name": runtime["name"],
                       "revision": {"published": "241165", "hh": "Classic",
-                                   "lif": "Classic · NEURON"}.get(key, "Host installation"),
+                                   "lif": "Classic · NEURON",
+                                   HH_MORPHOLOGY_RUNTIME: "Classic · SWC"}.get(key, "Host installation"),
                       "notes": ("Single-compartment baseline · " + POINT_MODELS[key]["solver"]
-                                if key in POINT_MODELS else ""), "archived": False}
+                                if key in POINT_MODELS else
+                                "Uniform classical H–H channels on reconstructed cables"
+                                if key == HH_MORPHOLOGY_RUNTIME else ""), "archived": False}
                 for key, runtime in self.runtimes.items() if key in MODEL_NAMES
             },
         }
@@ -78,9 +84,12 @@ class Registry:
                        name=entry["name"], revision=entry["revision"])
 
     def runtime_files(self, key):
-        if key in POINT_MODELS:
+        if key in BUILTIN_MODELS:
             root = Path(__file__).resolve().parent
-            return root, [root / name for name in ("point_models.py", "model_parameters.py")], []
+            files = [root / name for name in ("point_models.py", "model_parameters.py")]
+            if key == HH_MORPHOLOGY_RUNTIME:
+                files.append(root / "hh_morphology.py")
+            return root, files, []
         runtime = self.runtimes[key]
         launcher = Path(runtime["launcher"]) if runtime["launcher"] else None
         root = launcher.parent if launcher else self.engine / "vendor/aberra2018"
@@ -96,21 +105,22 @@ class Registry:
         if key not in self.runtimes:
             return False
         _, files, libraries = self.runtime_files(key)
-        return (self.engine / ".venv/bin/python").is_file() and (key in POINT_MODELS or bool(libraries)) and all(
+        return (self.engine / ".venv/bin/python").is_file() and (key in BUILTIN_MODELS or bool(libraries)) and all(
             file.is_file() for file in files
         )
 
     def runtime_summary(self, key):
         runtime = self.runtimes[key]
         root, files, libraries = self.runtime_files(key)
-        point = POINT_MODELS.get(key)
+        builtin = BUILTIN_MODELS.get(key)
         return {
             "id": key, "name": runtime["name"], "available": self.available(key),
             "folder": str(root), "python": str(self.engine / ".venv/bin/python"),
-            "entrypoint": point["solver"] if point else Path(runtime["launcher"]).name if runtime["launcher"] else "ModelDB HOC profile",
-            "point_model": point is not None,
+            "entrypoint": builtin["solver"] if builtin else Path(runtime["launcher"]).name if runtime["launcher"] else "ModelDB HOC profile",
+            "built_in": builtin is not None,
+            "point_model": key in POINT_MODELS,
             "parameters": sorted(runtime_parameters(key)),
-            "defaults": point["parameters"] if point else {},
+            "defaults": builtin["parameters"] if builtin else {},
             "mechanism_count": sum(file.suffix == ".mod" for file in files),
             "libraries": [str(path.relative_to(root)) for path in libraries],
             "sources": [str(file.relative_to(root)) for file in files if file.is_file()],

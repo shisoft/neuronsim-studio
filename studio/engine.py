@@ -66,8 +66,10 @@ def run(manifest, output, threads):
     output.mkdir(parents=True, exist_ok=True)
     os.environ.update(NEURON_MODULE_OPTIONS="-nogui", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
     if __package__:
+        from . import hh_morphology
         from .point_models import POINT_MODELS, run as run_point_model
     else:
+        import hh_morphology
         from point_models import POINT_MODELS, run as run_point_model
     engine = Path(manifest["engine"])
     sys.path[:0] = [str(engine), str(engine / "tools")]
@@ -91,7 +93,14 @@ def run(manifest, output, threads):
     preset = config.PARAMETERS
     custom = None
     load_model = network.load_published_model
-    if runtime != "published":
+    is_hh_morphology = runtime == hh_morphology.RUNTIME
+    if is_hh_morphology:
+        def load_model(h, neuron):
+            return hh_morphology.load_profile(h, neuron, overrides)
+
+        preset = replace(preset, temperature_c=hh_morphology.PARAMETERS["temperature_c"])
+        simulation.PROFILE = hh_morphology.SOURCE
+    elif runtime != "published":
         custom_dir = Path(manifest["custom_launcher"]).parent
         sys.path.insert(0, str(custom_dir))
         original = custom_dir / "original_mods"
@@ -114,12 +123,13 @@ def run(manifest, output, threads):
                         compartments[cell.cell_id] = allocate_compartments(cell.sections, compartment_target)
                         h.distance(0, 0.5, sec=cell.soma[0])
                     base_profile.biophys(cell)
-                    apply_overrides(h, cell, overrides)
+                    if not is_hh_morphology:
+                        apply_overrides(h, cell, overrides)
 
             return source_manifest, Profile()
 
         network.load_published_model = simulation.load_published_model = load_with_options
-    elif custom:
+    elif custom or is_hh_morphology:
         network.load_published_model = simulation.load_published_model = load_model
 
     if manifest.get("dataset_kind", spec["dataset"]) == "l23":
@@ -172,6 +182,8 @@ def run(manifest, output, threads):
         simulation.run(args)
     if custom:
         custom.annotate(output)
+    if is_hh_morphology:
+        hh_morphology.annotate(output, overrides)
     write_model_summary(output, manifest, overrides,
                         compartments if compartment_target is not None else None)
 
