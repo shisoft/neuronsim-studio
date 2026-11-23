@@ -1042,6 +1042,66 @@ input[type="range"] {
   display: block;
   color: var(--muted);
 }
+.stimulus-picker {
+  display: grid;
+  gap: 9px;
+}
+.stimulus-picker > .notice {
+  margin: 0;
+}
+.stimulus-picker > label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.stimulus-targets {
+  max-height: 104px;
+  overflow: auto;
+}
+.stimulus-targets .btn {
+  color: #b9f7e9;
+  border-color: #315b60;
+}
+.stimulus-results {
+  display: grid;
+  overflow: auto;
+  max-height: 175px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.stimulus-results > .notice {
+  padding: 0 10px 9px;
+}
+.stimulus-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px 10px;
+  align-items: center;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  background: var(--field);
+  color: var(--text);
+}
+.stimulus-option:last-child {
+  border-bottom: 0;
+}
+.stimulus-option:hover,
+.stimulus-option[aria-pressed="true"] {
+  background: #17333b;
+}
+.stimulus-option > :last-child {
+  color: var(--accent);
+}
+.stimulus-option small {
+  color: var(--muted);
+}
+.stimulus-option:focus-visible {
+  outline-offset: -2px;
+}
 .cell-list-footer {
   justify-content: space-between;
 }
