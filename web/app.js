@@ -31,6 +31,8 @@ const state = {
   limit: 80,
   yaw: -0.17,
   pitch: 0.12,
+  panX: 0,
+  panY: 0,
   zoom: 1,
   detail: null,
   neighbors: "incoming",
@@ -250,6 +252,12 @@ function makeTransform(points) {
 const viewMode = () =>
   state.view === "replay" ? "network" : state.exploreMode;
 
+function centerMap() {
+  state.panX = 0;
+  state.panY = 0;
+  state.zoom = 1;
+}
+
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
   const size = canvasSize(viewCanvas);
@@ -274,8 +282,8 @@ function drawMorph() {
       z = c - center[2],
       d = sy * x + cy * z;
     return [
-      w * 0.5 + (cy * x - sy * z) * scale,
-      h * 0.52 + (cp * y - sp * d) * scale,
+      w * 0.5 + state.panX + (cy * x - sy * z) * scale,
+      h * 0.52 + state.panY + (cp * y - sp * d) * scale,
     ];
   };
   renderedSomas = [];
@@ -385,7 +393,7 @@ async function pickSoma(root, time) {
   clearSomaPick();
   if (previous?.root === root && time - previous.time <= somaDoubleClickMs) {
     state.exploreMode = "cell";
-    state.zoom = 1;
+    centerMap();
     await choose(root);
     return;
   }
@@ -421,24 +429,31 @@ function attachMorph() {
   );
   let drag;
   capture.onpointerdown = (e) => {
-    drag = { x: e.clientX, y: e.clientY, shift: 0 };
+    if (!e.isPrimary || e.button !== 0) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
     capture.setPointerCapture(e.pointerId);
   };
   capture.onpointermove = (e) => {
-    if (!drag) return;
+    if (e.pointerId !== drag?.id) return;
     const dx = e.clientX - drag.x,
       dy = e.clientY - drag.y;
-    drag = {
-      x: e.clientX,
-      y: e.clientY,
-      shift: drag.shift + Math.abs(dx) + Math.abs(dy),
-    };
-    state.yaw += dx * 0.011;
-    state.pitch += dy * 0.011;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    if (!drag.moved) clearSomaPick();
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    drag.moved = true;
+    if (e.shiftKey) {
+      state.yaw += dx * 0.011;
+      state.pitch += dy * 0.011;
+    } else {
+      state.panX += dx;
+      state.panY += dy;
+    }
     drawMorph();
   };
   capture.onpointerup = handle(async (e) => {
-    const wasClick = drag?.shift < 5;
+    if (e.pointerId !== drag?.id) return;
+    const wasClick = !drag.moved;
     drag = null;
     if (viewMode() !== "network" || !wasClick) return;
     const box = capture.getBoundingClientRect();
@@ -460,8 +475,8 @@ function attachMorph() {
       drawMorph();
     }
   });
-  capture.onpointercancel = () => {
-    drag = null;
+  capture.onlostpointercapture = (e) => {
+    if (e.pointerId === drag?.id) drag = null;
   };
   capture.onwheel = (e) => {
     e.preventDefault();
@@ -535,9 +550,15 @@ function viz(replay = false, primary = "", inspector = "", playback = "") {
   const style =
     viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
   const primaryLabel = replay ? "Signals" : "Cells";
+  const selectionHint =
+    viewMode() !== "network"
+      ? ""
+      : replay
+        ? "Click to select · "
+        : "Click to select · Double-click for skeleton · ";
   return `<section class="map-stage panel" aria-labelledby="map-title">
     <div class="viz">
-      <canvas id="morph" tabindex="0" aria-label="${replay ? "Rotatable soma map" : "Rotatable neuron morphology"}"></canvas>
+      <canvas id="morph" tabindex="0" aria-describedby="map-gestures" aria-label="${style}"></canvas>
       <div class="map-toolbar">
         <h2 id="map-title" class="viz-badge">${style}</h2>
         <div class="row">
@@ -550,7 +571,7 @@ function viz(replay = false, primary = "", inspector = "", playback = "") {
       </div>
     </div>
     <div class="viz-footer map-footer">
-      <span>${replay ? "Click to select · Drag to rotate · Scroll to zoom" : viewMode() === "network" ? "Click to select · Double-click for skeleton · Drag to rotate · Scroll to zoom" : "Drag to rotate · Scroll to zoom"}</span>
+      <span id="map-gestures">${selectionHint}Drag to pan · Shift-drag to rotate · Scroll to zoom</span>
       <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div>
     </div>
     <div id="map-primary" class="map-overlay map-primary" hidden>${primary}</div>
@@ -616,13 +637,13 @@ function hookViz() {
   if ($("#mode"))
     $("#mode").onclick = () => {
       state.exploreMode = viewMode() === "cell" ? "network" : "cell";
-      state.zoom = 1;
+      centerMap();
       render();
     };
   $("#reset").onclick = () => {
     state.yaw = -0.17;
     state.pitch = 0.12;
-    state.zoom = 1;
+    centerMap();
     drawMorph();
   };
 }
@@ -2464,7 +2485,7 @@ async function render() {
       state.search = "";
       state.kind = "";
       state.cellTableTop = 0;
-      state.zoom = 1;
+      centerMap();
       state.time = 0;
       render();
     };
