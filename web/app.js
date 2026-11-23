@@ -1183,8 +1183,8 @@ async function experiment(token) {
           ? ""
           : `<label>Target compartments per cell
         <input id="f-compartments_per_cell" type="number" min="1" max="2147483647" step="1"
-          value="${esc(spec.compartments_per_cell ?? "")}" placeholder="Model default">
-        <small class="notice">Each cable section keeps at least one compartment and an odd count. Actual counts can vary by cell.</small></label>`
+          value="${esc(spec.compartments_per_cell ?? "")}" placeholder="Model default" aria-describedby="compartment-note">
+        <small id="compartment-note" class="notice">Native counts vary by cell.</small></label>`
       }
       <div class="notice">0.025 ms timestep · 0.1 ms recordings${l23 ? " · 1 ms pulse at onset" : ""}${model.point_model ? " · Single compartment per cell" : ""}</div>
     </div>`,
@@ -1235,6 +1235,61 @@ async function experiment(token) {
       .join("");
   };
   selectedIds.ontoggle = showIds;
+  const compartmentField = $("#f-compartments_per_cell");
+  let compartmentSelection;
+  let nativeCompartments = null;
+  let measuringCompartments = false;
+  const showCompartmentDefault = () => {
+    if (!compartmentField) return;
+    const note = $("#compartment-note");
+    if (spec.compartments_per_cell != null) {
+      note.textContent =
+        "Custom target. Clear the field to restore native counts.";
+      return;
+    }
+    if (document.activeElement !== compartmentField)
+      compartmentField.value = nativeCompartments?.average ?? "";
+    if (nativeCompartments) {
+      const { min, max } = nativeCompartments;
+      note.textContent =
+        min === max
+          ? "Native default for the selected cells."
+          : `Rounded native average for the selected cells (${fmt(min)}–${fmt(max)} per cell).`;
+    } else {
+      note.textContent = measuringCompartments
+        ? "Calculating native defaults…"
+        : spec.simulate.length
+          ? "Native counts vary by cell."
+          : "Select cells to see the native default.";
+    }
+  };
+  if (compartmentField) compartmentField.onblur = showCompartmentDefault;
+  const refreshCompartmentDefault = async () => {
+    if (!compartmentField) return;
+    const key = spec.simulate.join(",");
+    if (key === compartmentSelection) {
+      showCompartmentDefault();
+      return;
+    }
+    compartmentSelection = key;
+    nativeCompartments = null;
+    measuringCompartments = Boolean(key);
+    showCompartmentDefault();
+    if (!key) return;
+    let counts = null;
+    try {
+      counts = await api("/api/compartment-default", {
+        dataset: spec.dataset,
+        cells: spec.simulate,
+      });
+    } catch {
+      // Native discretization is still available if a preview cannot be measured.
+    }
+    if (token !== epoch || key !== compartmentSelection) return;
+    nativeCompartments = counts;
+    measuringCompartments = false;
+    showCompartmentDefault();
+  };
   let estimateRequest = 0;
   const refresh = () => {
     if (token !== epoch) return;
@@ -1254,6 +1309,7 @@ async function experiment(token) {
       $("#cut").textContent = "Apply the filtered group before launching.";
       return;
     }
+    refreshCompartmentDefault();
     estimateTimer = setTimeout(async () => {
       try {
         const check = await api("/api/estimate", requestSpec());

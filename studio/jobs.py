@@ -11,6 +11,7 @@ import re
 import signal
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import uuid
 
@@ -35,6 +36,7 @@ class Jobs:
         if self.scheduler not in {"local", "slurm"}:
             raise ValueError("scheduler must be local or slurm")
         self.lock = RLock()
+        self.compartment_locks = {}
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.processes = {}
         if self.scheduler == "local":
@@ -150,6 +152,48 @@ class Jobs:
         cin = sum(n for root in use for peer, n in incoming[root].items() if peer not in use)
         cout = sum(n for root in use for peer, n in outgoing[root].items() if peer not in use)
         return {"retained": inside, "incoming_cut": cin, "outgoing_cut": cout}
+
+    def native_compartment_defaults(self, body):
+        if not isinstance(body, dict) or not isinstance(body.get("dataset"), str):
+            raise ValueError("Choose a dataset")
+        data = self.datasets[body["dataset"]]
+        roots = body.get("cells")
+        if not isinstance(roots, list) or not roots or not all(
+            isinstance(root, str) and root in data.cells and data.cells[root]["eligible"] for root in roots
+        ) or len(roots) != len(set(roots)):
+            raise ValueError("Choose usable cells from the dataset")
+        engine = Path(self.settings["engine"]).resolve()
+        python = engine / ".venv/bin/python"
+        cache = self.root / "compartment-defaults" / f"{data.key}.json"
+        paths = {root: data.swc / f"{root}.swc" for root in roots}
+        signatures = {root: [path.stat().st_size, path.stat().st_mtime_ns]
+                      for root, path in paths.items()}
+        source = (engine / "neuronsim/cell.py").stat()
+        version = [source.st_size, source.st_mtime_ns]
+        with self.lock:
+            lock = self.compartment_locks.setdefault(data.key, RLock())
+        with lock:
+            snapshot = read_json(cache) if cache.is_file() else {}
+            cached = snapshot["cells"] if snapshot.get("version") == version else {}
+            missing = [root for root in roots if cached.get(root, {}).get("geometry") != signatures[root]]
+            if missing:
+                with TemporaryDirectory() as directory:
+                    output = Path(directory) / "counts.json"
+                    process = subprocess.run(
+                        [str(python), str(ROOT / "studio/compartment_defaults.py"), str(engine), str(output)],
+                        input=json.dumps([str(paths[root]) for root in missing]),
+                        capture_output=True, text=True, timeout=300,
+                        env={**os.environ, "NEURON_MODULE_OPTIONS": "-nogui",
+                             "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+                    )
+                    if process.returncode:
+                        raise RuntimeError("Could not measure native compartment counts")
+                    measured = read_json(output)
+                for root in missing:
+                    cached[root] = {"geometry": signatures[root], "count": measured[root]}
+                write(cache, {"version": version, "cells": cached})
+            counts = [cached[root]["count"] for root in roots]
+        return {"average": round(sum(counts) / len(counts)), "min": min(counts), "max": max(counts)}
 
     def launch(self, spec):
         experiment = self.validate(spec)

@@ -71,6 +71,8 @@ def make_handler(settings):
                     if route == ["api", "estimate"]:
                         resolved = jobs.validate(body)
                         return self.send_json({**jobs.estimate(resolved), "job_name": resolved["name"]})
+                    if route == ["api", "compartment-default"]:
+                        return self.send_json(jobs.native_compartment_defaults(body))
                     if route == ["api", "runs"]:
                         return self.send_json(jobs.launch(body), 201)
                     if len(route) == 4 and route[:2] == ["api", "runs"] and route[3] == "cancel":
