@@ -5,6 +5,7 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
 ## Studio workflow
 
 - **Explore** datasets, open individual SWC and skeleton files in 3D, and inspect directed connections and recorded signals.
+  The skeleton legend displays and toggles anatomical pre- and postsynaptic endpoints for contacts within the dataset.
 - **Experiment** with a dataset revision, channel model, and parameters. Select which cells to simulate, which to stimulate, and which sites to record. Preview the contacts removed by subsetting before launch.
 - **Runs** shows the scheduler state, progress, logs, results, and cancellation. Duplicating a run creates a new attempt with editable inputs.
 - **Replay** synchronizes 3D morphology, spike rasters, and recorded voltage traces on one time cursor. Click a spike to jump to its cell and time.
@@ -33,6 +34,8 @@ Open `http://127.0.0.1:8767`. With the original local checkout layout, Studio di
 The current browser workflow supports the Minnie column and L2/3 archive with the published and downloaded profiles. It records population soma voltage and spikes. Minnie also supports selected branch-voltage probes. The Web UI submits single-process threaded jobs; the Slurm CLI still supports pre-sharded MPI Minnie runs. The current server binds to loopback for development and assumes a trusted local user.
 
 The downloaded model uses the existing `rerun.py` adapter alongside its compiled mechanism library and `cell_no_field.py`. Configure that path on each host. For a published-only workspace, leave `custom_launcher` unset.
+
+Explore reads Layer 2/3 synapse endpoints from `L23_all.csv`. For a prepared Minnie dataset, install a matching `column/synapses.csv.gz` with one row per contact, exact `pre_pt_root_id` and `post_pt_root_id`, and `pre_pt_position_x` through `post_pt_position_z` in nanometers. The Genoa copy uses endpoints from the Minnie v943 materialization, matched to the column’s existing per-pair contact counts. Studio displays the original endpoint coordinates in the SWC’s micrometer coordinate space.
 
 ## Manage datasets and models
 

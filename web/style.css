@@ -1110,6 +1110,28 @@ input[type="range"] {
   border-top: 1px solid var(--line);
   background: #0d192add;
 }
+.map-footer .key {
+  align-items: center;
+}
+.synapse-toggle::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--synapse-color);
+}
+.synapse-toggle[data-synapse-side="pre"]::before {
+  border-radius: 0;
+  transform: rotate(45deg);
+}
+.synapse-toggle[aria-pressed="false"] {
+  color: var(--muted);
+  opacity: 0.65;
+}
+.map-stage:has(.synapse-toggle) {
+  --footer-space: 66px;
+}
 .map-overlay {
   position: absolute;
   z-index: 1;
@@ -1217,6 +1239,9 @@ input[type="range"] {
   }
   .map-stage:has(.replay-controls) {
     --playback-space: 112px;
+  }
+  .map-stage:has(.synapse-toggle) {
+    --footer-space: 106px;
   }
   .map-page-actions > label > span {
     display: none;

@@ -25,6 +25,7 @@ const state = {
   runList: [],
   view: "",
   exploreMode: "network",
+  showSynapses: { pre: true, post: true },
   search: "",
   kind: "",
   order: "default",
@@ -65,6 +66,7 @@ const header = (title, caption, right = "") =>
 const panel = (title, body, right = "") =>
   `<section class="panel"><div class="panel-title"><h2>${title}</h2>${right}</div>${body}</section>`;
 const colors = { 1: "#ffe6ae", 2: "#b294ff", 3: "#63eace", 4: "#78cdff" };
+const synapseColors = { pre: "#ff75c5", post: "#ffaf58" };
 const somaColors = {
   E: "#66cfcf",
   I: "#b294ff",
@@ -353,6 +355,28 @@ function drawMorph() {
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
+    for (const side of ["pre", "post"]) {
+      if (!state.showSynapses[side]) continue;
+      ctx.beginPath();
+      for (const point of state.synapses?.[side] || []) {
+        const [x, y] = project(point);
+        if (side === "pre") {
+          ctx.moveTo(x, y - 3.5);
+          ctx.lineTo(x + 3.5, y);
+          ctx.lineTo(x, y + 3.5);
+          ctx.lineTo(x - 3.5, y);
+          ctx.closePath();
+        } else {
+          ctx.moveTo(x + 3, y);
+          ctx.arc(x, y, 3, 0, Math.PI * 2);
+        }
+      }
+      ctx.fillStyle = synapseColors[side];
+      ctx.strokeStyle = "#111b2a";
+      ctx.lineWidth = 1;
+      ctx.fill();
+      ctx.stroke();
+    }
     const soma = cell.types.indexOf(1);
     if (soma >= 0) {
       const [x, y] = project(cell.points[soma]);
@@ -543,7 +567,22 @@ function viewLegend(replay) {
     dot("Soma", colors[1]) +
     dot("Axon", colors[2]) +
     dot("Basal", colors[3]) +
-    dot("Apical", colors[4])
+    dot("Apical", colors[4]) +
+    (state.synapses?.available
+      ? [
+          ["post", "Post · incoming"],
+          ["pre", "Pre · outgoing"],
+        ]
+          .map(([side, label]) =>
+            button(
+              `${label} · ${fmt(state.synapses[side].length)}`,
+              `data-synapse-side="${side}" aria-pressed="${state.showSynapses[side]}"
+              style="--synapse-color:${synapseColors[side]}"`,
+              "small synapse-toggle",
+            ),
+          )
+          .join("")
+      : dot("Synapse locations unavailable", "#8195ac"))
   );
 }
 function viz(replay = false, primary = "", inspector = "", playback = "") {
@@ -588,6 +627,17 @@ function updateMapFullscreen() {
 }
 function hookViz() {
   attachMorph();
+  page.querySelectorAll("[data-synapse-side]").forEach((control) => {
+    control.onclick = () => {
+      const { synapseSide } = control.dataset;
+      state.showSynapses[synapseSide] = !state.showSynapses[synapseSide];
+      control.setAttribute(
+        "aria-pressed",
+        String(state.showSynapses[synapseSide]),
+      );
+      drawMorph();
+    };
+  });
   const wide = matchMedia("(min-width: 1051px)");
   const preferences = (state.mapPanels ||= {});
   const open = (preferences[state.view] ||= {});
@@ -756,12 +806,14 @@ function updateTable() {
     );
 }
 async function explore(token) {
-  const detail =
-    state.detail?.id === selected()
-      ? state.detail
-      : await api(cellUrl(selected()));
+  const url = cellUrl(selected());
+  const [detail, synapses] = await Promise.all([
+    state.detail?.id === selected() ? state.detail : api(url),
+    viewMode() === "cell" ? api(url + "/synapses") : null,
+  ]);
   if (token !== epoch) return;
   state.detail = detail;
+  state.synapses = synapses;
   page.innerHTML =
     header(
       "Explore",

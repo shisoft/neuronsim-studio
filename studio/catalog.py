@@ -3,7 +3,9 @@ from collections import Counter, defaultdict
 from functools import cached_property, lru_cache
 from pathlib import Path
 import csv
+import gzip
 import json
+import math
 import os
 from uuid import uuid4
 
@@ -105,6 +107,40 @@ class Dataset:
         return {**cell, "points": raw[:, 2:5].tolist(), "types": raw[:, 1].astype(int).tolist(),
                 "parents": [ids.get(int(parent), -1) for parent in raw[:, 6]],
                 "incoming": partners(incoming[root]), "outgoing": partners(outgoing[root])}
+
+    @cached_property
+    def synapse_locations(self):
+        """Index anatomical endpoints in the same micrometers as the SWCs."""
+        path = self.path / ("column/synapses.csv.gz" if self.minnie else "L23_all.csv")
+        if not path.is_file():
+            return None
+        columns = {side: [f"{side}_pt_position_{axis}" for axis in "xyz"]
+                   for side in ("pre", "post")}
+        locations = {"pre": defaultdict(list), "post": defaultdict(list)}
+        stream = gzip.open(path, "rt", newline="") if self.minnie else path.open(newline="")
+        with stream:
+            reader = csv.DictReader(stream)
+            fields = {"pre_pt_root_id", "post_pt_root_id", *columns["pre"], *columns["post"]}
+            if not fields.issubset(reader.fieldnames or ()):
+                return None
+            for row in reader:
+                pre, post = row["pre_pt_root_id"], row["post_pt_root_id"]
+                if pre not in self.cells or post not in self.cells:
+                    continue
+                for side, root in (("pre", pre), ("post", post)):
+                    try:
+                        point = [float(row[field]) / 1000 for field in columns[side]]
+                    except (TypeError, ValueError):
+                        continue
+                    if all(map(math.isfinite, point)):
+                        locations[side][root].append(point)
+        return locations
+
+    def synapses(self, root):
+        locations = self.synapse_locations
+        return {"available": locations is not None,
+                **{side: locations[side].get(root, []) if locations else []
+                   for side in ("pre", "post")}}
 
 
 class Recording:

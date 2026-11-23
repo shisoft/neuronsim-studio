@@ -101,6 +101,8 @@ def make_handler(settings):
                     if len(route) in (4, 5) and route[3] in data.cells:
                         if len(route) == 5 and route[4] == "swc":
                             return self.file(data.swc / f"{route[3]}.swc", True)
+                        if len(route) == 5 and route[4] == "synapses":
+                            return self.send_json(data.synapses(route[3]))
                         if len(route) == 4:
                             return self.send_json(data.inspect(route[3]))
                 if route == ["api", "runs"]:
