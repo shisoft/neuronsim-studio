@@ -2079,6 +2079,16 @@ function statePill(s) {
 async function listRuns() {
   state.runList = await api("/api/runs");
 }
+const runDateFormat = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "short", day: "numeric",
+  hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
+function runCreatedAt(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return `<small>Created <time datetime="${date.toISOString()}">${esc(runDateFormat.format(date))}</time></small>`;
+}
 function runRows(list, selectedId) {
   const groups = new Map();
   for (const run of list) {
@@ -2087,6 +2097,7 @@ function runRows(list, selectedId) {
     groups.get(key).push(run);
   }
   const row = (run) => `<div class="job${run.id === selectedId ? " is-selected" : ""}"><div><strong class="job-name">${esc(run.sweep ? sweepValues(run.sweep.values) : run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
+    ${runCreatedAt(run.created)}
     ${run.sweep ? `<small>Combination ${run.sweep.variant} of ${run.sweep.total} · Attempt ${run.sweep.attempt}${run.latest_attempt ? "" : " · Previous attempt"}</small>` : ""}
     <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms simulated${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}${wallTime(run) ? ` · ${esc(wallTime(run))}` : ""}</small>
     ${run.experiment.compartments_per_cell ? `<small>${fmt(run.experiment.compartments_per_cell)} compartments/cell requested${run.compartment_counts ? ` · ${esc(compartmentUsage(run))}` : ""}</small>` : ""}</div>
