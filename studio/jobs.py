@@ -1,9 +1,9 @@
 """Durable experiment manifests and local or Slurm-backed execution."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from itertools import product
 from pathlib import Path
 from threading import RLock
-import hashlib
 import json
 import math
 import os
@@ -15,8 +15,24 @@ from tempfile import TemporaryDirectory
 import time
 import uuid
 
-from .catalog import ROOT, read_json, write
+from .catalog import CORTICAL_ARCHIVE, ROOT, read_json, write
 from .point_models import POINT_MODELS
+from .provenance import sha256
+
+
+SWEEP_LIMIT = 16
+SWEEP_FIELDS = {
+    "threads": "Compute threads",
+    "duration": "Simulation duration",
+    "amplitude": "Current",
+    "onset": "Stimulus onset",
+    "pulse": "Pulse width",
+    "weight": "Synaptic conductance",
+    "compartments_per_cell": "Target compartments per cell",
+}
+RETRYABLE_STATES = {"FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL",
+                    "BOOT_FAIL", "DEADLINE", "PREEMPTED", "INTERRUPTED"}
+TERMINAL_STATES = {"COMPLETED", *RETRYABLE_STATES}
 
 
 def bounded(value, low, high, name):
@@ -25,6 +41,20 @@ def bounded(value, low, high, name):
     if not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f"{name} must be between {low} and {high}")
     return value
+
+
+def slurm_node_status(state, availability):
+    if availability != "up":
+        return "unavailable"
+    online = {"idle", "mixed", "allocated", "completing", "reserved", "planned", "degraded"}
+    powering = {"power_down", "powered_down", "powering_down", "power_up", "powering_up"}
+    base = state.rstrip("*~#!%$@^-?+")
+    flags = set(state[len(base):])
+    if base in powering or (base in online and flags & set("~#!%")):
+        return "standby"
+    if base in online and not flags & set("*$@^"):
+        return "started"
+    return "unavailable"
 
 
 class Jobs:
@@ -39,11 +69,71 @@ class Jobs:
         self.compartment_locks = {}
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.processes = {}
+        interrupted = {"QUEUED", "RUNNING"} if self.scheduler == "local" else {"CREATED"}
+        for path in self.root.glob("*/state.json"):
+            state = read_json(path)["state"]
+            if state in interrupted:
+                write(path, {"state": "INTERRUPTED", "detail": "Studio restarted before the run finished"})
+            elif state == "SUBMITTING" and not (path.parent / "slurm/job.json").is_file():
+                write(path, {"state": "SUBMISSION_UNKNOWN",
+                             "detail": "Studio restarted before Slurm returned a submission receipt"})
+
+    def compute_status(self, resources=False):
+        status = {"scheduler": self.scheduler, "scheduler_ready": False, "compute_status": "unavailable"}
         if self.scheduler == "local":
-            for path in self.root.glob("*/state.json"):
-                state = read_json(path)
-                if state["state"] in {"QUEUED", "RUNNING"}:
-                    write(path, {"state": "INTERRUPTED", "detail": "Local worker restarted"})
+            return {**status, "scheduler_ready": True, "compute_status": "started"}
+        partition = self.settings.get("partition", "neuronsim")
+        command = ["sinfo", "--noheader"]
+        if resources:
+            status.update(partition=partition, nodes=[])
+            command += ["--Node", "--exact", "--Format=NodeList:0|,PartitionName:0|,Available:0|,"
+                        "StateLong:0|,CPUsState:0|,Memory:0|,AllocMem:0|,Reason:0"]
+        else:
+            command += [f"--partition={partition}", "--format=%a|%T"]
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=2,
+                env={**os.environ, "LC_ALL": "C", "SLURM_BITSTR_LEN": "0"},
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return status
+        if result.returncode:
+            return status
+        status["scheduler_ready"] = True
+        states = set()
+        nodes = {}
+        for line in result.stdout.splitlines():
+            if resources:
+                fields = [field.strip() for field in line.split("|", 7)]
+                if len(fields) != 8:
+                    continue
+                name, member, availability, state, cpus, memory, allocated, reason = fields
+                try:
+                    used, _, _, total = map(int, cpus.split("/"))
+                    memory, allocated = int(memory), int(allocated)
+                except ValueError:
+                    continue
+                node = nodes.setdefault(name, {
+                    "name": name, "state": state.lower(), "partitions": {}, "cpus": total,
+                    "cpus_allocated": used, "memory_mib": memory, "memory_allocated_mib": allocated,
+                    "reason": reason if reason.lower() not in {"none", "(null)", "n/a"} else "",
+                })
+                node["partitions"][member] = availability.lower()
+                if member != partition:
+                    continue
+            else:
+                availability, _, state = line.partition("|")
+            states.add(slurm_node_status(state.strip().lower(), availability.strip().lower()))
+        if resources:
+            for node in sorted(nodes.values(), key=lambda value: value["name"]):
+                availability = "up" if "up" in node["partitions"].values() else "down"
+                node["status"] = slurm_node_status(node["state"], availability)
+                status["nodes"].append(node)
+        if "started" in states:
+            status["compute_status"] = "started"
+        elif "standby" in states:
+            status["compute_status"] = "standby"
+        return status
 
     def defaults(self, kind):
         minnie = kind == "minnie"
@@ -104,12 +194,17 @@ class Jobs:
         if not groups["stimulate"] or not set(groups["stimulate"] + groups["branches"]).issubset(roots):
             raise ValueError("Stimulus targets and recording sites must belong to the simulated network")
         if len(groups["branches"]) > 8 or (not data.minnie and (len(groups["stimulate"]) != 1 or groups["branches"])):
-            raise ValueError("L2/3 supports one stimulus target and soma recording. Minnie supports up to eight branch probes.")
+            raise ValueError("Archive datasets support one stimulus target and soma recording. Minnie supports up to eight branch probes.")
         model = spec.get("model")
         model_entry, _ = self.registry.model(model)
         runtime = model_entry["runtime"]
         if runtime in POINT_MODELS and groups["branches"]:
             raise ValueError("Single-compartment models record soma voltage and spikes")
+        video = spec.get("propagation_video", False)
+        if type(video) is not bool:
+            raise ValueError("Propagation video must be on or off")
+        if video and (not data.minnie or runtime in POINT_MODELS):
+            raise ValueError("Propagation video requires a Minnie dataset and a multicompartment model")
         compartment_target = spec.get("compartments_per_cell")
         if compartment_target is not None:
             if runtime in POINT_MODELS:
@@ -138,6 +233,7 @@ class Jobs:
             raise ValueError("Job name must be printable and at most 80 characters")
         resolved = {"dataset": key, "model": model, **groups, "duration": duration,
                     "onset": onset, "pulse": pulse, "threads": int(threads),
+                    "propagation_video": video,
                     "compartments_per_cell": compartment_target,
                     "amplitude": bounded(spec.get("amplitude"), -5, 5, "Current"),
                     "weight": bounded(spec.get("weight"), 0, 1, "Synaptic conductance")}
@@ -145,16 +241,7 @@ class Jobs:
                 "name_source": "custom" if name else "auto"}
 
     def estimate(self, spec):
-        data = self.datasets[spec["dataset"]]
-        use = set(spec["simulate"])
-        incoming, outgoing = data.connectivity
-        if len(use) == len(data.cells):
-            return {"retained": sum(counts.total() for counts in outgoing.values()),
-                    "incoming_cut": 0, "outgoing_cut": 0}
-        inside = sum(n for root in use for peer, n in outgoing[root].items() if peer in use)
-        cin = sum(n for root in use for peer, n in incoming[root].items() if peer not in use)
-        cout = sum(n for root in use for peer, n in outgoing[root].items() if peer not in use)
-        return {"retained": inside, "incoming_cut": cin, "outgoing_cut": cout}
+        return self.datasets[spec["dataset"]].topology(set(spec["simulate"]))
 
     def native_compartment_defaults(self, body):
         if not isinstance(body, dict) or not isinstance(body.get("dataset"), str):
@@ -204,10 +291,7 @@ class Jobs:
         return {"average": round(sum(counts) / len(counts)), "min": min(counts), "max": max(counts),
                 **({"sample_size": len(counts)} if sampled else {})}
 
-    def launch(self, spec):
-        experiment = self.validate(spec)
-        key = uuid.uuid4().hex
-        base = self.root / key
+    def snapshot(self, experiment):
         data = self.datasets[experiment["dataset"]]
         engine = Path(self.settings["engine"]).resolve()
         model, runtime = self.registry.model(experiment["model"])
@@ -217,46 +301,168 @@ class Jobs:
             files += [data.path / "column" / name for name in ("nodes.csv", "edges.csv", "summary.json")]
             files.append(data.path / "reconstructions/manifest.json")
         else:
-            files.append(data.path / "L23_all.csv")
+            files.append(data.contacts)
+            if data.kind == CORTICAL_ARCHIVE:
+                files.append(data.path / "cells.csv")
         _, model_sources, model_libraries = self.registry.runtime_files(model["runtime"])
         model_files = model_sources + model_libraries
-        if experiment["compartments_per_cell"] is not None:
-            model_files.append(ROOT / "studio/engine.py")
-        manifest = {"id": key, "created": datetime.now(timezone.utc).isoformat(),
-                    "engine": str(engine), "experiment": experiment, "dataset_revision": data.revision,
+        code = [ROOT / "studio" / name for name in ("engine.py", "provenance.py", "model_parameters.py")]
+        if experiment.get("propagation_video"):
+            code.extend(ROOT / "studio" / name for name in ("propagation_video.py", "propagation_video.cpp"))
+        code.extend(sorted((engine / "neuronsim").glob("*.py")))
+        if model["runtime"] not in POINT_MODELS and not data.minnie:
+            code.extend(engine / "tools" / name for name in (
+                "run_l23.py", "analyze.py", "published_swc.py", "simulation_optimizations.py"))
+        return {"engine": str(engine), "dataset_revision": data.revision,
                     "data": str(data.path), "dataset_kind": data.kind, "dataset_name": data.name,
                     "custom_launcher": launcher, "model_runtime": model["runtime"],
                     "model_name": model["name"], "model_revision": model["revision"],
                     "model_overrides": model.get("overrides", {}),
-                    "input_sha256": {str(path.relative_to(data.path)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                     for path in files},
-                    "model_sha256": {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-                                     for path in model_files},
+                    "input_sha256": {str(path.relative_to(data.path)): sha256(path) for path in files},
+                    "model_sha256": {str(path): sha256(path) for path in model_files},
+                    "code_sha256": {str(path): sha256(path) for path in code},
                     "topology": self.estimate(experiment), "dt_ms": 0.025, "record_interval_ms": 0.1}
+
+    def create_attempt(self, experiment, snapshot, **extra):
+        key = uuid.uuid4().hex
+        base = self.root / key
+        manifest = {**snapshot, **extra, "id": key, "created": datetime.now(timezone.utc).isoformat(),
+                    "experiment": experiment}
+        write(base / "state.json", {"state": "CREATED" if self.scheduler == "slurm" else "QUEUED"})
         write(base / "manifest.json", manifest)
-        write(base / "state.json", {"state": "QUEUED"})
+        return manifest
+
+    def submit_attempt(self, manifest):
+        base = self.root / manifest["id"]
+        spec = manifest["experiment"]
         if self.scheduler == "slurm":
-            spec = manifest["experiment"]
             walltime = self.settings.get("time")
+            path = base / "state.json"
+            write(path, {"state": "SUBMITTING"})
             try:
-                self.adapter("submit", base, "--repo", str(engine), "--runner", "studio",
+                self.adapter("submit", base, "--repo", manifest["engine"], "--runner", "studio",
                              "--partition", self.settings.get("partition", "neuronsim"),
                              "--cpus", str(spec["threads"]), "--job-name", spec["name"],
                              *(["--one-thread-per-core"] if self.settings.get("physical_cores_only") else []),
                              "--memory", self.settings.get("memory", "12G"),
                              *(["--time", str(walltime)] if walltime is not None else []), "--",
                              str(ROOT / "studio/engine.py"), str(base / "manifest.json"))
-            except RuntimeError as error:
-                write(base / "state.json", {"state": "SUBMISSION_UNKNOWN", "detail": str(error)})
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                write(path, {"state": "SUBMISSION_UNKNOWN", "detail": str(error)})
         else:
-            self.worker.submit(self.run_local, base, experiment["threads"])
-        return self.info(key)
+            self.worker.submit(self.run_local, base, spec["threads"])
+
+    def launch(self, spec):
+        experiment = self.validate(spec)
+        manifest = self.create_attempt(experiment, self.snapshot(experiment))
+        self.submit_attempt(manifest)
+        return self.info(manifest["id"])
+
+    def resolve_sweep(self, body):
+        if not isinstance(body, dict) or not isinstance(body.get("experiment"), dict):
+            raise ValueError("A sweep requires an experiment")
+        spec = body["experiment"]
+        axes = body.get("axes")
+        if not isinstance(axes, dict) or not axes or axes.keys() - SWEEP_FIELDS.keys():
+            raise ValueError("Choose supported protocol or compute parameters to sweep")
+        dataset = spec.get("dataset")
+        if not isinstance(dataset, str) or dataset not in self.datasets:
+            raise ValueError("Choose a dataset")
+        data = self.datasets[dataset]
+        model, _ = self.registry.model(spec.get("model"))
+        runtime = model["runtime"]
+        if not data.minnie and axes.keys() & {"onset", "pulse"}:
+            raise ValueError("Archive datasets use a fixed stimulus onset and pulse width")
+        if runtime in POINT_MODELS and "compartments_per_cell" in axes:
+            raise ValueError("This model uses one compartment per cell")
+        if runtime == "lif" and "threads" in axes:
+            raise ValueError("LIF uses one compute thread")
+        for key, values in axes.items():
+            if not isinstance(values, list) or not 1 <= len(values) <= SWEEP_LIMIT:
+                raise ValueError(f"Enter 1 to {SWEEP_LIMIT} values per parameter")
+            if any(not (key == "compartments_per_cell" and value is None)
+                   and (type(value) not in (float, int) or not math.isfinite(value)) for value in values):
+                raise ValueError(f"{SWEEP_FIELDS[key]} sweep values must be numbers"
+                                 + (" or native" if key == "compartments_per_cell" else ""))
+            if len(values) != len(set(values)):
+                raise ValueError(f"{SWEEP_FIELDS[key]} sweep values must be unique")
+        count = math.prod(map(len, axes.values()))
+        if not 2 <= count <= SWEEP_LIMIT:
+            raise ValueError(f"A sweep must contain 2 to {SWEEP_LIMIT} combinations")
+
+        keys = [key for key in SWEEP_FIELDS if key in axes]
+        variants = [dict(zip(keys, values, strict=True)) for values in product(*(axes[key] for key in keys))]
+        experiments = []
+        for index, values in enumerate(variants, 1):
+            try:
+                experiments.append(self.validate({**spec, **values}))
+            except ValueError as error:
+                raise ValueError(f"Combination {index}: {error}") from error
+        name = spec.get("name", "").strip() or f"{data.name} parameter sweep"
+        return name, variants, experiments
+
+    def estimate_sweep(self, body):
+        name, variants, experiments = self.resolve_sweep(body)
+        return {**self.estimate(experiments[0]), "job_name": name, "variants": variants}
+
+    def sweep(self, body):
+        name, variants, experiments = self.resolve_sweep(body)
+        snapshot = self.snapshot(experiments[0])
+        key = uuid.uuid4().hex
+        attempts = []
+        with self.lock:
+            for index, (experiment, values) in enumerate(zip(experiments, variants, strict=True), 1):
+                sweep = {"id": key, "name": name, "variant": index, "attempt": 1,
+                         "total": len(variants), "values": values}
+                attempt = self.create_attempt(experiment, snapshot, sweep=sweep)
+                attempts.append(attempt)
+            write(self.root / "sweeps" / f"{key}.json", [[item["id"]] for item in attempts])
+        for attempt in attempts:
+            self.submit_attempt(attempt)
+        return {"id": key, "runs": [item["id"] for item in attempts]}
+
+    def retry(self, key):
+        with self.lock:
+            original = read_json(self.base(key) / "manifest.json")
+            sweep = original.get("sweep")
+            current = self.info(key)
+            if not sweep or not current["retryable"]:
+                raise ValueError("Only the latest unsuccessful attempt of a sweep variant can be retried")
+            path = self.root / "sweeps" / f"{sweep['id']}.json"
+            members = read_json(path)
+            history = members[sweep["variant"] - 1]
+            snapshot = {name: value for name, value in original.items()
+                        if name not in {"id", "created", "experiment", "sweep", "retry_of"}}
+            attempt = self.create_attempt(original["experiment"], snapshot, retry_of=key,
+                                          sweep={**sweep, "attempt": len(history) + 1})
+            history.append(attempt["id"])
+            write(path, members)
+        self.submit_attempt(attempt)
+        return self.info(attempt["id"])
+
+    def listing(self):
+        recent = sorted(self.root.glob("*/manifest.json"), key=lambda p: p.stat().st_mtime,
+                        reverse=True)[:50]
+        keys = dict.fromkeys(path.parent.name for path in recent)
+        seen = set()
+        for path in recent:
+            sweep = read_json(path).get("sweep")
+            if sweep and sweep["id"] not in seen:
+                seen.add(sweep["id"])
+                path = self.root / "sweeps" / f"{sweep['id']}.json"
+                if not path.is_file():
+                    continue
+                members = read_json(path)
+                keys.update(dict.fromkeys(run for history in members for run in history))
+        return [self.info(key) for key in keys]
 
     def adapter(self, operation, base, *args):
         # The CLI owns a separate attempt directory beside the Studio manifest.
         receipt = base / "slurm"
         result = subprocess.run([sys.executable, str(ROOT / "tools/slurm/jobs.py"), operation,
-                                 str(receipt), *args], capture_output=True, text=True, timeout=35)
+                                 str(receipt), *args], capture_output=True, text=True, timeout=35,
+                                env={**os.environ, "NEURONSIM_SLURM_NAMESPACE":
+                                     self.settings.get("slurm_namespace", "legacy")})
         if result.returncode:
             raise RuntimeError(result.stderr.strip() or "Slurm command failed")
         return json.loads(result.stdout)
@@ -288,6 +494,8 @@ class Jobs:
                 if code or not all((ready / name).is_file() for name in ("summary.json", "recordings.npz")):
                     write(path, {"state": "FAILED", "detail": f"Engine exited with status {code}. See the job log."})
                     return
+                with (base / "local.log").open("a") as log:
+                    print("Studio stage: publishing", file=log)
                 work.rename(base / "results")
                 write(path, {"state": "COMPLETED", "elapsed_seconds": time.monotonic() - started})
         except OSError as error:
@@ -325,12 +533,13 @@ class Jobs:
         meta = read_json(base / "manifest.json")
         state = read_json(base / "state.json")
         if self.scheduler == "slurm" and (base / "slurm/job.json").is_file():
-            if state["state"] not in {"COMPLETED", "CANCELLED", "FAILED", "TIMEOUT", "OUT_OF_MEMORY"}:
+            if state["state"] not in TERMINAL_STATES:
                 try:
                     info = self.adapter("status", base)
-                    state = {"state": info["slurm_state"], "job_id": info["job_id"],
+                    slurm_state = info["slurm_state"].split(maxsplit=1)[0].rstrip("+")
+                    state = {"state": slurm_state, "job_id": info["job_id"],
                              "detail": info.get("reason") or ""}
-                    if state["state"] in {"COMPLETED", "CANCELLED", "FAILED", "TIMEOUT", "OUT_OF_MEMORY"}:
+                    if state["state"] in TERMINAL_STATES:
                         if state["state"] == "COMPLETED" and not info["results_ready"]:
                             state.update(state="FAILED", detail="Slurm finished without published recordings")
                         write(base / "state.json", state)
@@ -351,7 +560,28 @@ class Jobs:
                 state.update(updates)
                 write(base / "state.json", state)
         info = {**meta, **state, "source": self.scheduler}
-        return {k: v for k, v in info.items() if k not in {"engine", "data", "custom_launcher", "input_sha256", "model_sha256"}}
+        if state["state"] in TERMINAL_STATES:
+            try:
+                info["runtime_versions"] = read_json(self.runtime_file(key))
+            except KeyError:
+                pass
+        sweep = meta.get("sweep")
+        if sweep:
+            path = self.root / "sweeps" / f"{sweep['id']}.json"
+            history = read_json(path)[sweep["variant"] - 1] if path.is_file() else []
+            info["latest_attempt"] = bool(history and history[-1] == key)
+            info["retryable"] = info["latest_attempt"] and state["state"] in RETRYABLE_STATES
+        return {k: v for k, v in info.items() if k not in {
+            "engine", "data", "custom_launcher", "input_sha256", "model_sha256", "code_sha256"}}
+
+    def runtime_file(self, key):
+        base = self.base(key)
+        folders = ("slurm/results", "slurm/.work/results") if self.scheduler == "slurm" else ("results", ".work")
+        for directory in folders:
+            path = base / directory / "runtime.json"
+            if path.is_file():
+                return path
+        raise KeyError("Runtime details are unavailable for this run")
 
     def log(self, key):
         base = self.base(key)
@@ -367,6 +597,8 @@ class Jobs:
     def cancel(self, key):
         base = self.base(key)
         if self.scheduler == "slurm":
+            if read_json(base / "state.json")["state"] in TERMINAL_STATES:
+                raise ValueError("This run is no longer active")
             self.adapter("cancel", base)
         else:
             with self.lock:

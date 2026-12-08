@@ -43,6 +43,9 @@ else
     srun --ntasks=1 --cpu-bind="$cpu_bind" "${command[@]}" "$@" \
         --output "$work/results" --threads "$threads"
 fi
+if [[ "$runner" == studio ]]; then
+    echo "Studio stage: publishing"
+fi
 
 if [[ "$runner" == l23 ]]; then
     test -s "$work/results/summary.json" && test -s "$work/results/recordings.npz" || exit 1

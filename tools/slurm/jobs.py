@@ -5,6 +5,7 @@ from collections import deque
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -66,7 +67,7 @@ def submit(options, runner_args):
     command = [
         "sbatch", "--parsable", "--nodes=1", f"--ntasks={options.tasks}",
         f"--cpus-per-task={options.cpus}", f"--mem={options.memory}",
-        "--no-requeue", "--open-mode=append",
+        "--no-requeue", "--open-mode=append", "--wait-all-nodes=1",
         f"--job-name={attempt_name}", f"--partition={options.partition}",
         f"--chdir={run}", f"--output={run / 'slurm.out'}", f"--error={run / 'slurm.err'}",
     ]
@@ -87,7 +88,8 @@ def submit(options, runner_args):
     match = re.fullmatch(r"(\d+)(?:;([^\s;]+))?", receipt.stdout.strip())
     if not match:
         raise ValueError(f"Could not parse Slurm submission receipt: {receipt.stdout.strip()}")
-    job = {"job_id": match[1], "cluster": match[2], "attempt": str(run)}
+    job = {"job_id": match[1], "cluster": match[2], "attempt": str(run),
+           "namespace": os.environ.get("NEURONSIM_SLURM_NAMESPACE", "legacy")}
     write_json(run / "job.json", job)
     return job
 
@@ -158,6 +160,10 @@ def main():
             job_id = job["job_id"]
             if not re.fullmatch(r"\d+", job_id):
                 raise ValueError("Invalid Slurm job ID in receipt")
+            if options.command in {"status", "cancel"} and (
+                job.get("namespace", "legacy") != os.environ.get("NEURONSIM_SLURM_NAMESPACE", "legacy")
+            ):
+                raise ValueError("This job belongs to a different Slurm deployment")
             if options.command == "status":
                 result = status(run, job)
             elif options.command == "cancel":

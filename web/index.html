@@ -22,13 +22,14 @@
         <a href="#replay" data-view="replay"><i>▷</i> Replay</a>
         <a href="#compare" data-view="compare"><i>◫</i> Compare</a>
       </nav>
-      <div class="service">
-        <span id="service-dot"></span>
-        <div>
+      <button type="button" id="compute-details" class="service" aria-haspopup="dialog" aria-controls="compute-dialog" disabled>
+        <span id="service-dot" aria-hidden="true"></span>
+        <span class="service-copy">
           <strong id="service-name">Workspace</strong
-          ><small id="service-detail">Connecting…</small>
-        </div>
-      </div>
+          ><small id="service-detail" role="status">Checking compute…</small>
+        </span>
+        <span class="service-arrow" aria-hidden="true">›</span>
+      </button>
     </aside>
     <div class="workspace">
       <header class="topbar">
@@ -45,6 +46,13 @@
         <div class="empty" role="status">Loading workspace…</div>
       </main>
     </div>
+    <dialog id="compute-dialog" aria-labelledby="compute-title">
+      <header class="compute-dialog-header">
+        <h2 id="compute-title">Slurm resources</h2>
+        <form method="dialog"><button class="btn small" autofocus>Close</button></form>
+      </header>
+      <div id="compute-content"></div>
+    </dialog>
     <div id="toast" role="status" hidden></div>
   </body>
 </html>

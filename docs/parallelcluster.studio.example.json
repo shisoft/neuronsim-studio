@@ -1,0 +1,13 @@
+{
+  "engine": "/home/ubuntu/neuronsim/NeuronSim",
+  "data": {
+    "minnie": "/home/ubuntu/neuronsim/datasets/minnie"
+  },
+  "dataset_roots": ["/home/ubuntu/neuronsim/datasets"],
+  "state": "/home/ubuntu/neuronsim/runs",
+  "scheduler": "slurm",
+  "partition": "neuronsim",
+  "max_threads": 2,
+  "memory": "2G",
+  "listen_addresses": ["127.0.0.1"]
+}

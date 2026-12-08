@@ -9,6 +9,7 @@ const familiar = [
 ];
 const deepLink = new URLSearchParams(location.search);
 const initialDataset = deepLink.get("dataset") || "minnie";
+const initialReplayTime = Number(deepLink.get("t"));
 const state = {
   catalog: null,
   datasets: {},
@@ -22,6 +23,7 @@ const state = {
     ? deepLink.get("catalog")
     : "datasets",
   drafts: {},
+  sweepDrafts: {},
   runList: [],
   view: "",
   exploreMode: "network",
@@ -37,7 +39,9 @@ const state = {
   zoom: 1,
   detail: null,
   neighbors: "incoming",
-  time: 0,
+  time: location.hash === "#replay" && deepLink.has("run") && Number.isFinite(initialReplayTime)
+    ? Math.max(0, initialReplayTime)
+    : 0,
 };
 const numbers = new Intl.NumberFormat("en-US");
 const esc = (value) =>
@@ -79,12 +83,15 @@ const currentCell = () => data()?.index[selected()];
 const cellUrl = (root) => `/api/datasets/${state.dataset}/${root}`;
 const resultUrl = (id, resource) => `/api/runs/${id}/${resource}`;
 const activeStates = new Set([
+  "CREATED",
+  "SUBMITTING",
   "RUNNING",
   "QUEUED",
   "PENDING",
   "CONFIGURING",
   "COMPLETING",
   "SUSPENDED",
+  "UNKNOWN",
 ]);
 let epoch = 0,
   toastTimer,
@@ -144,10 +151,10 @@ const runsFor = () => [
     .filter((r) => r.dataset === state.dataset)
     .map((r) => ({
       ...r,
-      title:
+      title: r.title ?? (
         r.model === "published"
           ? "Reference · ModelDB 241165"
-          : "Reference · Downloaded mechanisms",
+          : "Reference · Downloaded mechanisms"),
     })),
 ];
 const usableModels = () =>
@@ -158,13 +165,20 @@ const archivedDataset = () =>
   state.catalog.datasets.find((dataset) => dataset.id === state.dataset)
     ?.archived;
 function fillDatasetPicker() {
+  const datasets = state.catalog.datasets.filter((dataset) => !dataset.hidden);
+  const current = state.catalog.datasets.find((dataset) => dataset.id === state.dataset);
   $("#dataset").innerHTML = options(
-    state.catalog.datasets.map((d) => [
+    datasets.map((d) => [
       d.id,
       d.name + (d.archived ? " (archived)" : ""),
     ]),
     state.dataset,
   );
+  if (current?.hidden) {
+    const historical = new Option(current.name + " (archived)", current.id, true, true);
+    historical.disabled = true;
+    $("#dataset").prepend(historical);
+  }
 }
 const nameFor = (id) => runsFor().find((r) => r.id === id)?.title || id;
 
@@ -190,7 +204,19 @@ async function choose(root) {
   if (["replay", "compare"].includes(state.view)) stopReplay();
   await render();
 }
+function exampleExperiment() {
+  const example = state.catalog.example;
+  if (!example?.experiment) return null;
+  const { dataset, model } = example.experiment;
+  const entry = state.catalog.datasets.find((d) => d.id === dataset && !d.archived && !d.hidden);
+  if (!entry || !usableModels().some((m) => m.id === model)) return null;
+  return { ...example, datasetName: entry.name };
+}
+
 function defaultDraft() {
+  const example = exampleExperiment()?.experiment;
+  if (example?.dataset === state.dataset)
+    return structuredClone(example);
   const minnie = data().kind === "minnie";
   const roots = data()
     .cells.filter((cell) => cell.eligible)
@@ -608,7 +634,7 @@ function viewLegend(replay) {
       : dot("Synapse locations unavailable", "#8195ac"))
   );
 }
-function viz(replay = false, primary = "", inspector = "", playback = "") {
+function viz(replay = false, primary = "", inspector = "", playback = "", videoUrl = "") {
   const style =
     viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
   const primaryLabel = replay ? "Signals" : "Cells";
@@ -618,12 +644,20 @@ function viz(replay = false, primary = "", inspector = "", playback = "") {
       : replay
         ? "Click to select · "
         : "Click to select · Double-click for skeleton · ";
-  return `<section class="map-stage panel" aria-labelledby="map-title">
+  const presentation = videoUrl ? state.replayPresentation ?? "split" : "";
+  return `<section class="map-stage panel" ${presentation ? `data-replay-view="${presentation}"` : ""} aria-labelledby="map-title">
     <div class="viz">
       <canvas id="morph" tabindex="0" aria-describedby="map-gestures" aria-label="${style}"></canvas>
+      ${videoUrl ? `<div class="replay-media" ${presentation === "map" ? "hidden" : ""}>
+        <video id="propagation-player" src="${esc(videoUrl)}" playsinline muted preload="metadata" aria-label="Propagation video"></video>
+        <p id="replay-video-status" class="notice replay-video-status" role="status" hidden></p>
+      </div>` : ""}
       <div class="map-toolbar">
-        <h2 id="map-title" class="viz-badge">${style}</h2>
+        <h2 id="map-title" class="viz-badge" ${videoUrl ? "hidden" : ""}>${videoUrl ? "Replay view" : style}</h2>
         <div class="row">
+          ${videoUrl ? `<div class="replay-view-switch" role="group" aria-label="Replay view">${[
+            ["map", "Soma map"], ["split", "Map + video"], ["video", "Video only"],
+          ].map(([mode, label]) => button(label, `type="button" data-replay-presentation="${mode}" aria-pressed="${presentation === mode}"`, "small")).join("")}</div>` : ""}
           ${button(primaryLabel, 'id="map-primary-toggle" aria-controls="map-primary" aria-expanded="false"', "small")}
           ${button("Inspector", 'id="map-inspector-toggle" aria-controls="map-inspector" aria-expanded="false"', "small")}
           ${replay ? "" : button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")}
@@ -1476,8 +1510,20 @@ function experimentCellPicker(spec, l23, branchProbes) {
   };
 }
 
-function numberField(name, label, value, min, max, step) {
-  return `<label>${label}<input id="f-${name}" type="number" required value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
+const sweepFields = [
+  ["threads", "Compute threads", "", "1, 2"],
+  ["duration", "Simulation duration", "ms", "25, 50"],
+  ["amplitude", "Current", "nA", "0.25, 0.5, 1"],
+  ["onset", "Stimulus onset", "ms", "5, 10"],
+  ["pulse", "Pulse width", "ms", "5, 10"],
+  ["weight", "Synaptic conductance", "µS", "0.005, 0.01"],
+  ["compartments_per_cell", "Target compartments per cell", "", "native, 1000, 2000"],
+];
+function sweepValues(values) {
+  return sweepFields
+    .filter(([key]) => key in values)
+    .map(([key, label, unit]) => `${label} ${values[key] ?? "native"}${unit ? ` ${unit}` : ""}`)
+    .join(" · ");
 }
 async function experiment(token) {
   const inventory = usableModels();
@@ -1496,27 +1542,69 @@ async function experiment(token) {
     return;
   }
   const spec = draft(),
-    l23 = data().kind === "l23";
+    l23 = data().kind !== "minnie";
+  const example = exampleExperiment();
+  const exampleReplay = example?.run
+    ? "?" + new URLSearchParams({
+        dataset: example.experiment.dataset, run: example.run, cell: example.experiment.stimulate[0],
+      }) + "#replay"
+    : "";
   if (!inventory.some((model) => model.id === spec.model))
     spec.model = inventory[0].id;
   const model = inventory.find((entry) => entry.id === spec.model);
   const branchProbes = !l23 && !model.point_model;
   const singleThread = model.runtime === "lif";
+  const availableSweepFields = sweepFields.filter(([key]) => {
+    if (key === "threads") return !singleThread && state.catalog.max_threads > 1;
+    if (key === "compartments_per_cell") return !model.point_model;
+    if (key === "onset" || key === "pulse") return !l23;
+    return true;
+  });
   const requestSpec = () => ({
     ...spec,
     branches: branchProbes ? spec.branches : [],
+    propagation_video: branchProbes && Boolean(spec.propagation_video),
     threads: singleThread ? 1 : spec.threads,
     compartments_per_cell: model.point_model
       ? null
       : spec.compartments_per_cell,
   });
   const picker = experimentCellPicker(spec, l23, branchProbes);
+  const sweep = (state.sweepDrafts[state.dataset] ||= { active: {} });
+  const sweepLimit = state.catalog.sweep_limit;
+  const sweeping = () => availableSweepFields.some(([key]) => sweep.active[key]);
+  function parameter(key, label, value, min, max, step, { optional = false, readonly = false, note = "" } = {}) {
+    const axis = availableSweepFields.find(([field]) => field === key);
+    const active = Boolean(axis && sweep.active[key]);
+    const compartments = key === "compartments_per_cell";
+    return `<div class="parameter-editor" data-parameter="${key}">
+      <div class="parameter-heading"><label for="${active ? "sweep-" : "f-"}${key}">${label}</label>
+      ${axis ? button("Sweep", `type="button" id="toggle-sweep-${key}" aria-label="Sweep ${esc(axis[1].toLowerCase())}" aria-pressed="${active}"`, "small parameter-sweep") : ""}</div>
+      <div id="single-${key}" ${active ? "hidden" : ""}>
+        <input id="f-${key}" type="number" ${optional ? "" : "required"} ${readonly ? "readonly" : ""} ${active ? "disabled" : ""}
+          value="${esc(value)}" min="${min}" max="${max}" step="${step}" ${compartments ? 'placeholder="Model default" aria-describedby="compartment-note"' : ""}>${note}
+      </div>
+      ${axis ? `<div id="values-${key}" ${active ? "" : "hidden"}>
+        <input id="sweep-${key}" type="text" maxlength="240" ${active ? "" : "disabled"}
+          value="${esc(sweep[key])}" placeholder="${axis[3]}" aria-describedby="sweep-hint${compartments ? " sweep-native-hint" : ""}">
+        ${compartments ? '<small id="sweep-native-hint" class="notice">Use native to include the model’s native counts.</small>' : ""}
+      </div>` : ""}
+    </div>`;
+  }
   page.innerHTML =
     header(
       "Experiment",
       data().name,
       button("Open jobs", 'id="open-runs"', ""),
     ) +
+    (example
+      ? `<div class="experiment-example">${panel("Example experiment", `<div class="panel-body">
+        <p class="notice">${esc(example.datasetName)} · ${fmt(example.experiment.simulate.length)} connected neurons · ${fmt(example.experiment.duration)} ms</p>
+        <p>Stimulate one neuron and watch its neighbors respond.</p>
+        <div class="actions">${button("Run example", 'type="button" id="run-example"', "primary")}
+          ${exampleReplay ? `<a class="btn" href="${esc(exampleReplay)}">Watch example replay</a>` : ""}</div>
+      </div>`)}</div>`
+      : "") +
     `<form id="experiment" class="layout"><div class="stack">
     ${panel(
       "Model and protocol",
@@ -1527,19 +1615,19 @@ async function experiment(token) {
         inventory.map((m) => [m.id, m.name]),
         spec.model,
       )}</select></label>
-      <label>Compute threads<input id="f-threads" type="number" required value="${singleThread ? 1 : spec.threads}" min="1" max="${state.catalog.max_threads}" step="1" ${singleThread ? "readonly" : ""}></label>
-      ${numberField("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
-      ${numberField("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
-      ${l23 ? "" : numberField("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, 0.025) + numberField("pulse", "Pulse width (ms)", spec.pulse, 0.025, 1000, 0.025)}
-      ${numberField("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
+      ${parameter("threads", "Compute threads", singleThread ? 1 : spec.threads, 1, state.catalog.max_threads, 1, { readonly: singleThread })}
+      ${parameter("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
+      ${parameter("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
+      ${l23 ? "" : parameter("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, 0.025) + parameter("pulse", "Pulse width (ms)", spec.pulse, 0.025, 1000, 0.025)}
+      ${parameter("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
       ${
         model.point_model
           ? ""
-          : `<label>Target compartments per cell
-        <input id="f-compartments_per_cell" type="number" min="1" max="2147483647" step="1"
-          value="${esc(spec.compartments_per_cell ?? "")}" placeholder="Model default" aria-describedby="compartment-note">
-        <small id="compartment-note" class="notice">Native counts vary by cell.</small></label>`
+          : parameter("compartments_per_cell", "Target compartments per cell", spec.compartments_per_cell, 1, 2147483647, 1, {
+              optional: true, note: '<small id="compartment-note" class="notice">Native counts vary by cell.</small>',
+            })
       }
+      <small id="sweep-hint" class="notice wide-field" ${sweeping() ? "" : "hidden"}>Enter comma-separated values for each swept parameter. Up to ${sweepLimit} combinations.</small>
       <div class="notice">0.025 ms timestep · 0.1 ms recordings${l23 ? " · 1 ms pulse at onset" : ""}${model.point_model ? " · Single compartment per cell" : ""}</div>
     </div>`,
     )}
@@ -1557,15 +1645,35 @@ async function experiment(token) {
       "Launch review",
       `<div class="panel-body">
     <div class="review-job-name" id="review-job-name"></div><div id="preview"></div><p class="notice" id="selection-summary"></p><p class="notice" id="cut"></p><p class="error" id="form-error" hidden></p>
+    <details id="sweep-preview" hidden><summary id="sweep-count"></summary><ol id="sweep-variants"></ol></details>
     <details class="review-cells" id="review-cells"><summary>Selected cell IDs</summary><div id="review-ids"></div></details>
     <div class="actions" style="margin-top:13px">${button("Start simulation", 'type="submit" id="launch"', "primary")}</div>
     </div>`,
     )}${panel(
       "Execution",
       `<div class="panel-body"><span class="pill ok">${state.catalog.scheduler === "slurm" ? "Slurm" : "Local queue"}</span>
-    <p class="notice">The run saves its exact cell IDs, settings, and source data hashes.</p></div>`,
+    <p class="notice">The run saves its exact cell IDs, settings, and source data hashes.</p>
+    ${branchProbes ? `<label class="propagation-option"><input id="f-propagation-video" type="checkbox" ${spec.propagation_video ? "checked" : ""} aria-describedby="propagation-hint"> Generate propagation video</label>
+      <p id="propagation-hint" class="notice">Shows gray soma markers and absolute membrane potential along every simulated skeleton. Branch color blends from blue through green to yellow as voltage rises from −80 to +52 mV. Rendering adds time to each run.</p>` : ""}</div>`,
     )}</div></form>`;
+  const videoOption = $("#f-propagation-video");
+  if (videoOption) videoOption.onchange = () => { spec.propagation_video = videoOption.checked; };
   $("#open-runs").onclick = () => route("runs");
+  const exampleButton = $("#run-example");
+  if (exampleButton) exampleButton.onclick = handle(async () => {
+    exampleButton.disabled = true;
+    try {
+      const queued = await api("/api/runs", example.experiment);
+      state.dataset = example.experiment.dataset;
+      state.activeJob = queued.id;
+      fillDatasetPicker();
+      toast(queued.job_id ? `Submitted Slurm job ${queued.job_id}.` : "Example submitted.");
+      route("runs");
+    } catch (error) {
+      exampleButton.disabled = false;
+      throw error;
+    }
+  });
   const fields = [
     "name",
     "duration",
@@ -1576,6 +1684,30 @@ async function experiment(token) {
     ...(l23 ? [] : ["onset", "pulse"]),
   ];
   const selectedIds = $("#review-cells");
+  function sweepRequest() {
+    const axes = {};
+    let count = 1;
+    for (const [key, label] of availableSweepFields) {
+      if (!sweep.active[key]) continue;
+      if (!sweep[key]?.trim()) throw Error(`Enter sweep values for ${label.toLowerCase()}.`);
+      const parts = sweep[key].split(",").map((value) => value.trim());
+      const compartmentAxis = key === "compartments_per_cell";
+      const values = parts.map((part) => {
+        if (compartmentAxis && part.toLowerCase() === "native") return null;
+        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(part) || !Number.isFinite(Number(part)))
+          throw Error(`${label} values must be numbers${compartmentAxis ? " or native" : ""}.`);
+        return Number(part);
+      });
+      if (new Set(values).size !== values.length)
+        throw Error(`${label} sweep values must be unique.`);
+      count *= values.length;
+      if (count > sweepLimit)
+        throw Error(`A sweep can have at most ${sweepLimit} combinations.`);
+      axes[key] = values;
+    }
+    if (count < 2) throw Error("Enter at least two parameter combinations.");
+    return { experiment: requestSpec(), axes };
+  }
   const showIds = () => {
     if (!selectedIds.open) return;
     $("#review-ids").innerHTML = [
@@ -1647,10 +1779,15 @@ async function experiment(token) {
     showCompartmentDefault();
   };
   let estimateRequest = 0;
+  let submitting = false;
   const refresh = () => {
     if (token !== epoch) return;
     const request = ++estimateRequest;
     $("#launch").disabled = true;
+    const isSweep = sweeping();
+    $("#launch").textContent = isSweep ? "Start sweep" : "Start simulation";
+    $("#sweep-hint").hidden = !isSweep;
+    $("#sweep-preview").hidden = true;
     $("#f-name").placeholder = "Automatic name";
     $("#review-job-name").textContent = spec.name?.trim() || "Automatic name";
     $("#selection-summary").textContent = picker.summary();
@@ -1666,16 +1803,33 @@ async function experiment(token) {
       return;
     }
     refreshCompartmentDefault();
+    let body = requestSpec();
+    if (isSweep) {
+      try {
+        body = sweepRequest();
+      } catch (error) {
+        $("#form-error").textContent = error.message;
+        $("#form-error").hidden = false;
+        return;
+      }
+    }
+    const estimateUrl = isSweep ? "/api/sweeps/estimate" : "/api/estimate";
     estimateTimer = setTimeout(async () => {
       try {
-        const check = await api("/api/estimate", requestSpec());
+        const check = await api(estimateUrl, body);
         if (token !== epoch || request !== estimateRequest) return;
-        $("#review-job-name").textContent = check.job_name;
-        if (!spec.name?.trim()) $("#f-name").placeholder = check.job_name;
+        if (check.variants) {
+          $("#sweep-count").textContent = `${check.variants.length} combinations`;
+          $("#sweep-variants").innerHTML = check.variants.map((values) => `<li>${esc(sweepValues(values))}</li>`).join("");
+          $("#sweep-preview").hidden = false;
+        }
+        const name = check.job_name;
+        $("#review-job-name").textContent = name;
+        if (!spec.name?.trim()) $("#f-name").placeholder = name;
         $("#cut").textContent =
           `${fmt(check.retained)} contacts retained · ${fmt(check.incoming_cut)} incoming and ${fmt(check.outgoing_cut)} outgoing omitted.`;
         $("#form-error").hidden = true;
-        $("#launch").disabled = false;
+        $("#launch").disabled = submitting;
       } catch (error) {
         if (token !== epoch || request !== estimateRequest) return;
         $("#cut").textContent = "";
@@ -1685,6 +1839,28 @@ async function experiment(token) {
       }
     }, 180);
   };
+  for (const [key] of availableSweepFields) {
+    const toggle = $("#toggle-sweep-" + key);
+    toggle.onclick = () => {
+      const active = !sweep.active[key];
+      sweep.active[key] = active;
+      toggle.setAttribute("aria-pressed", String(active));
+      $("#single-" + key).hidden = active;
+      $("#values-" + key).hidden = !active;
+      const single = $("#f-" + key);
+      const inputs = $("#sweep-" + key);
+      single.disabled = active;
+      inputs.disabled = !active;
+      const visible = active ? inputs : single;
+      toggle.parentElement.querySelector("label").htmlFor = visible.id;
+      visible.focus();
+      refresh();
+    };
+    $("#sweep-" + key).oninput = (event) => {
+      sweep[key] = event.target.value;
+      refresh();
+    };
+  }
   fields.forEach(
     (field) =>
       ($("#f-" + field).oninput = (e) => {
@@ -1731,19 +1907,25 @@ async function experiment(token) {
     });
   $("#experiment").onsubmit = handle(async (e) => {
     e.preventDefault();
-    if (picker.needsApply() || $("#launch").disabled) return;
+    if (picker.needsApply() || $("#launch").disabled || submitting) return;
+    submitting = true;
     $("#launch").disabled = true;
     try {
-      const queued = await api("/api/runs", requestSpec());
-      state.activeJob = queued.id;
+      const queued = sweeping()
+        ? await api("/api/sweeps", sweepRequest())
+        : await api("/api/runs", requestSpec());
+      state.activeJob = queued.runs?.[0] || queued.id;
       toast(
-        queued.job_id
+        queued.runs
+          ? `Submitted a sweep with ${queued.runs.length} runs.`
+          : queued.job_id
           ? `Submitted Slurm job ${queued.job_id}.`
           : "Experiment submitted.",
       );
       route("runs");
     } catch (error) {
-      $("#launch").disabled = false;
+      submitting = false;
+      if (token === epoch) refresh();
       throw error;
     }
   });
@@ -1766,9 +1948,22 @@ function measuredProgress(label, done, total) {
 }
 
 function jobPhase(log) {
+  const stages = {
+    preparing: "Preparing inputs",
+    building: "Building cells",
+    integrating: "Simulating",
+    saving: "Saving recordings",
+    rendering: "Rendering propagation video",
+    publishing: "Publishing recordings",
+  };
   for (const line of log.trim().split("\n").reverse()) {
+    const stage = line.match(/^Studio stage: (\w+)$/)?.[1];
+    if (stage && stages[stage]) return { label: stages[stage] };
     if (line.includes("NeuronSim results ready"))
       return { label: "Recordings published", percent: 100 };
+    const rendered = line.match(/^Propagation video: (\d+)\/(\d+) frames$/);
+    if (rendered)
+      return measuredProgress(`Rendering video · ${rendered[1]} / ${rendered[2]} frames`, rendered[1], rendered[2]);
     const integrated = line.match(
       /(?:long_protocol: |Simulated )(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?) ms/,
     );
@@ -1847,13 +2042,17 @@ function compartmentUsage(run) {
 }
 
 function showJobProgress(job, log) {
-  const phase = job.state === "RUNNING" ? jobPhase(log) : null;
+  const phase = ["RUNNING", "COMPLETING"].includes(job.state) ? jobPhase(log) : null;
   const complete = job.state === "COMPLETED";
+  const waiting = ["CREATED", "SUBMITTING", "QUEUED", "PENDING", "CONFIGURING"].includes(job.state);
+  const reason = job.detail && job.detail !== "None" ? job.detail : "";
   const label = complete
     ? ["Completed", "Recordings ready", wallTime(job)]
         .filter(Boolean)
         .join(" · ")
-    : phase?.label || job.detail || job.state;
+    : waiting
+      ? [job.state === "CONFIGURING" ? "Starting worker" : "Waiting for worker", reason].filter(Boolean).join(" · ")
+      : phase?.label || reason || (job.state === "RUNNING" ? "Starting worker" : job.state);
   const status = $("#job-progress");
   if (status.textContent !== label) status.textContent = label;
 
@@ -1881,12 +2080,14 @@ async function listRuns() {
   state.runList = await api("/api/runs");
 }
 function runRows(list, selectedId) {
-  return (
-    list
-      .map(
-        (
-          run,
-        ) => `<div class="job${run.id === selectedId ? " is-selected" : ""}"><div><strong class="job-name">${esc(run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
+  const groups = new Map();
+  for (const run of list) {
+    const key = run.sweep?.id || run.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(run);
+  }
+  const row = (run) => `<div class="job${run.id === selectedId ? " is-selected" : ""}"><div><strong class="job-name">${esc(run.sweep ? sweepValues(run.sweep.values) : run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
+    ${run.sweep ? `<small>Combination ${run.sweep.variant} of ${run.sweep.total} · Attempt ${run.sweep.attempt}${run.latest_attempt ? "" : " · Previous attempt"}</small>` : ""}
     <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms simulated${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}${wallTime(run) ? ` · ${esc(wallTime(run))}` : ""}</small>
     ${run.experiment.compartments_per_cell ? `<small>${fmt(run.experiment.compartments_per_cell)} compartments/cell requested${run.compartment_counts ? ` · ${esc(compartmentUsage(run))}` : ""}</small>` : ""}</div>
     ${statePill(run)}<div class="actions">${button("Logs", `data-logs="${run.id}" aria-pressed="${run.id === selectedId}" aria-controls="run-log-pane"`, "small")}
@@ -1894,14 +2095,23 @@ function runRows(list, selectedId) {
     ${
       run.state === "COMPLETED"
         ? button("Replay", `data-replay="${run.id}"`, "small")
-        : activeStates.has(run.state)
+        : run.retryable
+          ? button("Retry", `data-retry="${run.id}"`, "small")
+          : activeStates.has(run.state) && (run.source === "local" || run.job_id)
           ? button("Cancel", `data-cancel="${run.id}"`, "small danger")
           : ""
-    }</div></div>`,
-      )
-      .join("") ||
-    '<div class="empty">No experiments submitted for this dataset yet.</div>'
-  );
+    }</div></div>`;
+  const sections = Array.from(groups.values(), (runs) => {
+    const group = runs[0].sweep;
+    if (!group) return row(runs[0]);
+    runs.sort((a, b) => a.sweep.variant - b.sweep.variant || b.sweep.attempt - a.sweep.attempt);
+    const finished = runs.filter((run) => run.latest_attempt && run.state === "COMPLETED");
+    return `<section class="sweep-group" aria-label="${esc(group.name)}">
+      <div class="sweep-group-head"><div><strong>${esc(group.name)}</strong><small>${finished.length} of ${group.total} completed</small></div>
+      ${finished.length >= 2 ? button("Compare", `data-sweep-compare="${group.id}"`, "small") : ""}</div>
+      ${runs.map(row).join("")}</section>`;
+  });
+  return sections.join("") || '<div class="empty">No experiments submitted for this dataset yet.</div>';
 }
 
 function connectJobLog() {
@@ -1968,7 +2178,10 @@ async function runs(token) {
         <div class="job-meter-caption"><span id="job-meter-label">Stage progress</span><strong id="job-meter-value"></strong></div>
         <progress id="job-progress-bar" max="100" aria-labelledby="job-meter-label" aria-describedby="job-progress"></progress>
       </div>
-      <pre class="log" id="job-log" tabindex="0" aria-label="Job log output">Loading log…</pre></div>`,
+      <pre class="log" id="job-log" tabindex="0" aria-label="Job log output">Loading log…</pre>
+      <div class="run-provenance"><a class="btn small" href="${resultUrl(current.id, "manifest.json")}">Download manifest</a>
+      <a class="btn small" id="job-runtime" href="${resultUrl(current.id, "runtime.json")}" hidden>Download runtime</a>
+      <small id="job-runtime-summary" class="notice"></small></div></div>`,
             button(
               "Pause follow",
               'id="follow-log" aria-controls="job-log"',
@@ -2012,9 +2225,16 @@ async function runs(token) {
   rowContainer.onclick = handle(async (event) => {
     const control = event.target.closest("button");
     if (!control) return;
-    const { replay, logs, duplicate, cancel } = control.dataset;
+    const { replay, logs, duplicate, cancel, retry, sweepCompare } = control.dataset;
     if (replay) {
       replayRun(replay);
+    } else if (sweepCompare) {
+      const finished = list.filter((run) => run.sweep?.id === sweepCompare && run.latest_attempt && run.state === "COMPLETED")
+        .sort((a, b) => a.sweep.variant - b.sweep.variant);
+      if (finished.length < 2) return;
+      state.compareA = finished[0].id;
+      state.compareB = finished[1].id;
+      route("compare");
     } else if (logs) {
       if (state.activeJob !== logs) {
         scrollPositions[dataset] = rowContainer.scrollTop;
@@ -2034,7 +2254,18 @@ async function runs(token) {
       const copy = structuredClone(run.experiment);
       if (copy.name_source === "auto") copy.name = "";
       state.drafts[state.dataset] = copy;
+      delete state.sweepDrafts[state.dataset];
       route("experiment");
+    } else if (retry) {
+      control.disabled = true;
+      try {
+        const attempt = await api(resultUrl(retry, "retry"), {});
+        state.activeJob = attempt.id;
+        toast("Retry submitted.");
+        await render();
+      } finally {
+        control.disabled = false;
+      }
     } else if (cancel) {
       control.disabled = true;
       try {
@@ -2057,6 +2288,11 @@ async function runs(token) {
     if (token !== epoch || version !== refreshVersion) return;
     showLog(info.log);
     showJobProgress(job, info.log);
+    const runtime = job.runtime_versions;
+    $("#job-runtime").hidden = !runtime;
+    $("#job-runtime-summary").textContent = runtime
+      ? `NEURON ${runtime.neuron} · Python ${runtime.python} · ${runtime.architecture}`
+      : "";
   }
 
   async function refreshRuns() {
@@ -2100,20 +2336,67 @@ async function runs(token) {
   }
   scheduleRefresh();
 }
+const replayPlaybackIcons = {
+  Play: "M8 5v14l11-7z",
+  Pause: "M7 5h4v14H7zM13 5h4v14h-4z",
+};
+function setReplayPlaying(control, playing) {
+  if (!control) return;
+  const label = playing ? "Pause" : "Play";
+  control.setAttribute("aria-label", label);
+  control.title = label;
+  control.querySelector("path").setAttribute("d", replayPlaybackIcons[label]);
+}
 function stopReplay() {
   clearInterval(replayTimer);
   replayTimer = null;
   clearTimeout(frameTimer);
-  if ($("#play")) $("#play").textContent = "Play";
+  $("#propagation-player")?.pause();
+  setReplayPlaying($("#play"), false);
+}
+function syncReplayAddress() {
+  if (location.hash !== "#replay") return;
+  const url = new URL(location.href);
+  url.searchParams.set("dataset", state.dataset);
+  if (state.replayId) {
+    url.searchParams.set("run", state.replayId);
+    url.searchParams.set("t", String(state.time));
+  } else {
+    url.searchParams.delete("run");
+    url.searchParams.delete("t");
+  }
+  const root = selected();
+  if (root) url.searchParams.set("cell", root);
+  else url.searchParams.delete("cell");
+  if (url.href !== location.href) history.replaceState(history.state, "", url);
 }
 const plotLeft = 44;
 const plotWidth = (width) => Math.max(1, width - plotLeft - 15);
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
-function drawTimeAxis({ ctx, w, h }, window, top) {
+function stimulusWindow(info, spec) {
+  const recorded = info.stimulus;
+  const onset = recorded?.onset_ms ?? recorded?.delay_ms ?? spec?.onset;
+  const pulse = recorded?.duration_ms ?? spec?.pulse;
+  if (!Number.isFinite(onset) || !Number.isFinite(pulse) || pulse <= 0) return null;
+  const start = Math.max(0, onset), end = Math.min(info.duration, onset + pulse);
+  return end > start ? { start, end } : null;
+}
+
+function drawTimeAxis({ ctx, w, h }, window, top, stimulus) {
   const width = plotWidth(w);
   const span = window.end - window.start;
   const x = (time) => plotLeft + ((time - window.start) / span) * width;
+  const start = stimulus && Math.max(stimulus.start, window.start);
+  const end = stimulus && Math.min(stimulus.end, window.end);
+  if (end > start) {
+    const left = Math.min(x(start), plotLeft + width - 1);
+    const bandWidth = Math.max(1, x(end) - left);
+    ctx.fillStyle = "#f7c47726";
+    ctx.fillRect(left, top, bandWidth, h - 22 - top);
+    ctx.fillStyle = "#f7c477b3";
+    ctx.fillRect(left, top, bandWidth, 2);
+  }
   const tickSize = span / Math.max(2, Math.floor(width / 80));
   const power = 10 ** Math.floor(Math.log10(tickSize));
   const interval = [1, 2, 5, 10].find((n) => n * power >= tickSize) * power;
@@ -2147,12 +2430,13 @@ function paintTrace(
   duration,
   time,
   window = { start: 0, end: duration },
+  stimulus,
 ) {
   if (!canvas?.isConnected || !canvas.clientWidth) return;
   const surface = canvasSize(canvas);
   if (!surface) return;
   const { ctx, w, h } = surface;
-  const x = drawTimeAxis(surface, window, 12);
+  const x = drawTimeAxis(surface, window, 12, stimulus);
   const voltages = traces.filter((d) => d?.recorded);
   const low = Math.min(-80, ...voltages.flatMap((d) => d.v)),
     high = Math.max(30, ...voltages.flatMap((d) => d.v));
@@ -2201,7 +2485,7 @@ function paintTrace(
   ctx.stroke();
   ctx.restore();
 }
-function paintRaster(info, time, window) {
+function paintRaster(info, time, window, stimulus) {
   const canvas = $("#raster");
   if (!canvas?.clientWidth) return;
   const surface = canvasSize(canvas);
@@ -2210,7 +2494,7 @@ function paintRaster(info, time, window) {
   const y = (i) => h - 24 - (i / Math.max(1, info.ids.length - 1)) * (h - 40);
   ctx.fillStyle = "#0f1927";
   ctx.fillRect(0, 0, w, h);
-  const x = drawTimeAxis(surface, window, 15);
+  const x = drawTimeAxis(surface, window, 15, stimulus);
   ctx.fillText("Cell", 9, 14);
   ctx.strokeStyle = "#2e435a";
   ctx.strokeRect(plotLeft, 15, plotWidth(w), h - 37);
@@ -2387,9 +2671,14 @@ function connectTimeZoom(id, info, redraw) {
   return () => redraw(range);
 }
 
-function playbackControls(duration) {
-  return `<div class="transport">${button("Play", 'id="play"', "small")}${button("− frame", 'id="back"', "small")}${button("+ frame", 'id="forward"', "small")}
-    <input id="scrub" aria-label="Replay time" type="range" min="0" max="${duration}" step=".1" value="${state.time}">
+function playbackControls(duration, stimulus) {
+  const slider = `<input id="scrub" aria-label="Replay time" type="range" min="0" max="${duration}" step=".1" value="${state.time}" ${stimulus ? 'aria-describedby="stimulus-window-caption"' : ""}>`;
+  const timeline = stimulus ? `<div class="stimulus-timeline" style="--stimulus-start:${100 * stimulus.start / duration}%;--stimulus-end:${100 * stimulus.end / duration}%">
+    ${slider}<span id="stimulus-window-caption" class="stimulus-window-caption">Stimulus ${fmt(stimulus.start)}–${fmt(stimulus.end)} ms</span>
+  </div>` : slider;
+  const playIcon = `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="${replayPlaybackIcons.Play}"/></svg>`;
+  return `<div class="transport">${button(playIcon, 'id="play" type="button" aria-label="Play" title="Play"', "small primary")}${button("− frame", 'id="back"', "small")}${button("+ frame", 'id="forward"', "small")}
+    ${timeline}
     <span id="time" class="time mono"></span><select id="speed" aria-label="Playback speed">${options(
       [
         ["0.5", "0.5×"],
@@ -2399,22 +2688,182 @@ function playbackControls(duration) {
       "1",
     )}</select></div>`;
 }
+function connectVideoPlayback(player, video, cells, dt, token, get, display) {
+  const times = video.frame_times_ms;
+  const last = times.length - 1;
+  const stage = player.closest(".map-stage");
+  const media = player.parentElement;
+  const canvas = $("#morph");
+  const play = $("#play");
+  const scrub = $("#scrub");
+  const speed = $("#speed");
+  const status = $("#replay-video-status");
+  const blockSize = clamp(Math.floor(75000 / cells), 2, 24);
+  const stride = Math.max(1, Math.round((times[1] - times[0]) / dt));
+  const blocks = new Map();
+  let wanted = -1;
+  let displayed = -1;
+  let cancelFrame;
+
+  function frameIndex(time) {
+    let low = 0, high = last;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (times[middle] < time) low = middle + 1;
+      else high = middle;
+    }
+    return low > 0 && time - times[low - 1] <= times[low] - time ? low - 1 : low;
+  }
+
+  function show(mode) {
+    state.replayPresentation = mode;
+    stage.dataset.replayView = mode;
+    media.hidden = mode === "map";
+    canvas.hidden = mode === "video";
+    for (const button of stage.querySelectorAll("[data-replay-presentation]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.replayPresentation === mode));
+    }
+    if (mode !== "video") drawMorph();
+    untrack();
+    track();
+  }
+
+  function message(text = "") {
+    if (status.textContent !== text) status.textContent = text;
+    status.hidden = !text;
+  }
+
+  function present() {
+    const first = Math.floor(wanted / blockSize) * blockSize;
+    const frame = blocks.get(first)?.frames?.[wanted - first];
+    if (token === epoch && wanted !== displayed && frame) {
+      displayed = wanted;
+      message();
+      display(frame);
+    }
+  }
+
+  function load(first) {
+    if (first > last || blocks.has(first)) return;
+    const block = {};
+    blocks.set(first, block);
+    const count = Math.min(blockSize, times.length - first);
+    get(times[first] - dt / 4, count, stride).then((frames) => {
+      block.frames = frames;
+      present();
+    }).catch((error) => {
+      blocks.delete(first);
+      if (token !== epoch || Math.floor(wanted / blockSize) * blockSize !== first) return;
+      player.pause();
+      message("Could not load the replay frame. Press Play to retry.");
+      toast(error.message);
+    });
+  }
+
+  function sync(index) {
+    if (token !== epoch || index === wanted) return;
+    wanted = index;
+    const first = Math.floor(index / blockSize) * blockSize;
+    load(first);
+    if (index - first >= Math.floor(blockSize / 3)) load(first + blockSize);
+    for (const key of blocks.keys()) {
+      if (key < first - blockSize || key > first + blockSize) blocks.delete(key);
+    }
+    present();
+  }
+
+  const mediaIndex = (time) => clamp(Math.floor(time * video.fps + 1e-4), 0, last);
+  const readMedia = () => sync(mediaIndex(player.currentTime));
+  const track = () => {
+    if (player.paused || token !== epoch) return;
+    if (!media.hidden && player.requestVideoFrameCallback) {
+      const callback = player.requestVideoFrameCallback((_, frame) => {
+        sync(mediaIndex(frame.mediaTime));
+        track();
+      });
+      cancelFrame = () => player.cancelVideoFrameCallback(callback);
+    } else {
+      const callback = requestAnimationFrame(() => {
+        readMedia();
+        track();
+      });
+      cancelFrame = () => cancelAnimationFrame(callback);
+    }
+  };
+  const untrack = () => {
+    cancelFrame?.();
+    cancelFrame = undefined;
+  };
+
+  function seek(index) {
+    player.pause();
+    player.currentTime = index / video.fps;
+    sync(index);
+  }
+
+  for (const button of stage.querySelectorAll("[data-replay-presentation]")) {
+    button.onclick = () => show(button.dataset.replayPresentation);
+  }
+  show(stage.dataset.replayView);
+  player.onseeked = readMedia;
+  player.onplay = () => {
+    untrack();
+    setReplayPlaying(play, true);
+    track();
+  };
+  player.onpause = () => {
+    untrack();
+    if (token === epoch && player.paused) {
+      setReplayPlaying(play, false);
+      syncReplayAddress();
+    }
+  };
+  player.onended = () => sync(last);
+  player.onerror = () => message("The propagation video could not be loaded.");
+  speed.onchange = () => { player.playbackRate = Number(speed.value); };
+  canvas.addEventListener("studio-dispose", untrack, { once: true });
+  state.setReplayTime = (time) => seek(frameIndex(time));
+  scrub.oninput = () => state.setReplayTime(Number(scrub.value));
+  $("#back").onclick = () => seek(Math.max(0, wanted - 1));
+  $("#forward").onclick = () => seek(Math.min(last, wanted + 1));
+  play.onclick = handle(async () => {
+    if (!player.paused) {
+      player.pause();
+      return;
+    }
+    if (player.ended || wanted === last) seek(0);
+    load(Math.floor(wanted / blockSize) * blockSize);
+    player.playbackRate = Number(speed.value);
+    await player.play();
+  });
+  seek(frameIndex(state.time));
+}
+
 function connectPlayback(primaryId, info, token, afterDraw) {
   let request = 0,
     clip = [],
     playback = 0;
   const duration = info.duration,
     dt = duration / Math.max(1, info.samples - 1);
+  const player = $("#propagation-player");
+  let lastAddressUpdate = -Infinity;
   const stop = () => {
     stopReplay();
     clip = [];
     playback++;
+    if (token === epoch) syncReplayAddress();
   };
   const display = (frame) => {
     state.time = frame.time;
     state.frame = frame;
     if ($("#scrub")) $("#scrub").value = state.time;
     if ($("#time")) $("#time").textContent = state.time.toFixed(1) + " ms";
+    const now = performance.now();
+    const playing = player ? !player.paused : Boolean(replayTimer);
+    if (!playing || now - lastAddressUpdate >= 400) {
+      syncReplayAddress();
+      lastAddressUpdate = now;
+    }
     afterDraw();
   };
   async function get(t, count = 1, step = 1) {
@@ -2425,6 +2874,10 @@ function connectPlayback(primaryId, info, token, afterDraw) {
       soma: result.soma[i],
       recentSpikes: new Set(result.recent_spikes[i]),
     }));
+  }
+  if (player && info.propagation_video) {
+    connectVideoPlayback(player, info.propagation_video, info.ids.length, dt, token, get, display);
+    return;
   }
   async function seek(t) {
     const turn = ++request;
@@ -2455,7 +2908,7 @@ function connectPlayback(primaryId, info, token, afterDraw) {
     request++;
     if (state.time >= duration - 0.001) await seek(0);
     if (token !== epoch) return;
-    $("#play").textContent = "Pause";
+    setReplayPlaying($("#play"), true);
     const session = ++playback;
     let fetching = false;
     const speed = Number($("#speed").value),
@@ -2491,11 +2944,81 @@ function selectResult(id, label, choices, active) {
     active,
   )}</select></label>`;
 }
+function replaySetup(run, info, summary, datasetName) {
+  const spec = run?.experiment ?? {};
+  const stimulus = summary?.stimulus ?? info.stimulus ?? {};
+  const synapse = summary?.synapse_parameters ?? {};
+  const recordedModel = summary?.studio_model ?? {};
+  const target = stimulus.cells ?? (stimulus.cell_id ? [stimulus.cell_id] : spec.stimulate);
+  const number = (value, unit = "") =>
+    Number.isFinite(value) ? `${value}${unit ? " " + unit : ""}` : "";
+  const count = (value) => Number.isFinite(value) ? fmt(value) : "";
+  const list = (values) => values?.length ? values.join(", ") : "";
+  const section = (title, rows) => {
+    const facts = rows.filter(([, value]) => value !== "" && value != null);
+    if (!facts.length) return "";
+    return `<section><h3>${esc(title)}</h3><dl class="runtime-facts">${facts
+      .map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`)
+      .join("")}</dl></section>`;
+  };
+  const modelSettings = summary?.point_model_parameters ?? recordedModel.overrides ?? run?.model_overrides ?? {};
+  const overrides = Object.entries(modelSettings).map(([key, value]) => [
+    key.replaceAll("_", " "), typeof value === "boolean" ? (value ? "On" : "Off") : value,
+  ]);
+  const conductance = synapse.weight_us ?? (Number.isFinite(summary?.conductance_us)
+    ? Number((summary.conductance_us * (summary.weight_factor ?? 1)).toPrecision(12))
+    : spec.weight);
+  const threads = summary?.threads ?? spec.threads;
+  const runtime = run?.runtime_versions;
+  return section("Model and protocol", [
+    ["Dataset", run?.dataset_name ?? datasetName],
+    ["Dataset revision", run?.dataset_revision ?? number(summary?.connectivity_materialization)],
+    ["Model", recordedModel.name ?? run?.model_name ?? summary?.biophysics_profile ??
+      (summary?.modeldb_id ? `ModelDB ${summary.modeldb_id}` : "")],
+    ["Model revision", recordedModel.revision ?? run?.model_revision],
+    ["Model runtime", recordedModel.runtime ?? run?.model_runtime],
+    ["Simulation duration", number(summary?.duration_ms ?? info.duration, "ms")],
+    ["Stimulus neuron IDs", list(target)],
+    ["Current", number(stimulus.amplitude_na ?? spec.amplitude, "nA")],
+    ["Stimulus onset", number(stimulus.onset_ms ?? stimulus.delay_ms ?? spec.onset, "ms")],
+    ["Pulse width", number(stimulus.duration_ms ?? spec.pulse, "ms")],
+    ["Synaptic conductance", number(conductance, "µS")],
+    ["Synaptic delay", number(synapse.delay_ms ?? summary?.synaptic_delay_ms, "ms")],
+    ["Synaptic rise time", number(synapse.rise_ms ?? summary?.synaptic_tau1_ms, "ms")],
+    ["Synaptic decay time", number(synapse.decay_ms ?? summary?.synaptic_tau2_ms, "ms")],
+  ]) + section("Network and recording", [
+    ["Simulated cells", count(summary?.neurons ?? spec.simulate?.length)],
+    ["Recorded cells", count(info.ids.length)],
+    ["Synaptic contacts", count(summary?.anatomical_contact_count ?? summary?.simulated_contacts ?? run?.topology?.retained)],
+    ["Target compartments per cell", count(summary?.compartment_counts?.target_per_cell ?? spec.compartments_per_cell)],
+    ["Actual compartments", count(summary?.compartment_counts?.total ?? summary?.segments ?? run?.compartment_counts?.total)],
+    ["Discretization", summary?.discretization],
+    ["Integration step", number(summary?.dt_ms ?? run?.dt_ms, "ms")],
+    ["Recording interval", number(summary?.record_interval_ms ?? summary?.record_dt_ms ?? run?.record_interval_ms, "ms")],
+    ["Recording samples", count(info.samples)],
+    ["Branch probe neuron IDs", list(info.branches)],
+    ["Temperature", number(summary?.temperature_c ?? summary?.point_model_parameters?.temperature_c, "°C")],
+    ["Initial voltage", number(summary?.v_init_mv ?? summary?.point_model_parameters?.initial_voltage_mv, "mV")],
+  ]) + section("Execution", [
+    ["Solver", summary?.solver],
+    ["NEURON version", runtime?.neuron ?? summary?.neuron_version ?? summary?.solver_version],
+    ["Compute threads", count(threads)],
+    ["MPI ranks", count(summary?.mpi_ranks)],
+    ["Slurm job", run?.job_id],
+    ["Wall time", wallTime(run).replace(/^Wall time /, "")],
+    ["Propagation video", info.propagation_video ? `${fmt(info.propagation_video.frames)} frames` : ""],
+    ["Sweep variant", run?.sweep ? `${run.sweep.variant} of ${run.sweep.total}` : ""],
+  ]) + section(summary?.point_model_parameters ? "Model parameters" : "Model overrides", overrides);
+}
+
 async function replay(token) {
   await listRuns();
   if (token !== epoch) return;
   const choices = runsFor();
   if (!choices.length) {
+    state.replayId = null;
+    state.time = 0;
+    syncReplayAddress();
     page.innerHTML =
       header("Replay", data().name) +
       panel(
@@ -2504,10 +3027,12 @@ async function replay(token) {
       );
     return;
   }
-  if (!choices.some((c) => c.id === state.replayId))
+  if (!choices.some((c) => c.id === state.replayId)) {
+    state.time = 0;
     state.replayId =
       choices.find((run) => run.id === state.dataset + "-downloaded")?.id ||
       choices[0].id;
+  }
   const id = state.replayId;
   const info = await api(resultUrl(id, "overview"));
   if (token !== epoch) return;
@@ -2529,6 +3054,9 @@ async function replay(token) {
   state.time = Math.min(state.time, info.duration);
   const run = state.runList.find((entry) => entry.id === id);
   const elapsed = wallTime(run);
+  const video = info.propagation_video;
+  const stimulus = stimulusWindow(info, run?.experiment);
+  const stimulusDescription = stimulus ? 'aria-describedby="stimulus-window-caption"' : "";
   const link = (file, label) =>
     `<a class="btn small" href="${resultUrl(id, file)}" download>${label}</a>`;
   page.innerHTML =
@@ -2543,14 +3071,20 @@ async function replay(token) {
       ]
         .filter(Boolean)
         .join(" · "),
-      `<div class="map-page-actions">${selectResult("replay-run", "Recorded run", choices, id)}</div>`,
+      `<div class="map-page-actions replay-run-actions">
+        <label for="replay-run" class="muted">Recorded run</label>
+        <div class="replay-run-controls">
+          <select id="replay-run">${options(choices.map((run) => [run.id, run.title]), id)}</select>
+          ${button("Run setup", 'type="button" id="open-replay-setup" aria-haspopup="dialog"', "replay-run-setup-button")}
+        </div>
+      </div>`,
     ) +
     viz(
       true,
       `<div class="replay-signals">
     ${panel(
       "Spike raster",
-      '<canvas id="raster" class="chart raster" aria-label="Recorded spike raster" title="Scroll to zoom · Drag to pan · Click a spike to inspect"></canvas>',
+      `<canvas id="raster" class="chart raster" aria-label="Recorded spike raster" ${stimulusDescription} title="Scroll to zoom · Drag to pan · Click a spike to inspect"></canvas>`,
       `<div class="chart-zoom row" role="group" aria-label="Shared chart time zoom">
         <output id="chart-scale" class="mono muted" aria-label="Visible time range and zoom"></output>
         ${button("−", 'id="chart-zoom-out" aria-label="Zoom out"', "small")}
@@ -2560,7 +3094,7 @@ async function replay(token) {
     )}
     ${panel(
       `Soma voltage <span class="trace-root mono muted">${esc(root)}</span>`,
-      `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}" title="Scroll to zoom · Drag to pan"></canvas>`,
+      `<canvas id="trace" class="chart" aria-label="Recorded soma voltage for ${esc(root)}" ${stimulusDescription} title="Scroll to zoom · Drag to pan"></canvas>`,
     )}
     </div>`,
       `${panel(
@@ -2569,23 +3103,54 @@ async function replay(token) {
       <div class="kicker">Selected cell</div><div class="mono meta-id">${root}</div>
       <div class="pillrow"><span class="pill ${trace.recorded ? "ok" : "warn"}">${trace.recorded ? "Soma recorded" : "Soma unavailable"}</span></div>
       <p class="notice">${trace.recorded ? `${fmt(trace.spikes.length)} recorded spikes · ${fmt(info.samples)} time samples` : "This cell has no voltage trace in the selected run."}</p>
-      <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Run settings")}
+      <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Summary JSON")}
       ${info.branches.length ? link("branch_recordings.npz", "Branch NPZ") : ""}
+      ${video ? link("propagation.mp4", "Download MP4") : ""}
       ${state.runList.some((job) => job.id === id) ? link("manifest.json", "Experiment manifest") : ""}</div></div>`,
       )}${cellPanel()}`,
-      playbackControls(info.duration),
-    );
+      playbackControls(info.duration, stimulus),
+      video ? resultUrl(id, "propagation.mp4") : "",
+    ) + `<dialog class="replay-setup-dialog" id="replay-setup" aria-labelledby="replay-setup-title">
+      <header class="compute-dialog-header">
+        <h2 id="replay-setup-title">Run setup</h2>
+        <form method="dialog">${button("Close", 'autofocus', "small")}</form>
+      </header>
+      <div class="panel-body">
+        <p class="replay-setup-run">${esc(nameFor(id))}</p>
+        <div id="replay-setup-content"></div>
+        <div class="actions">${link("summary.json", "Summary JSON")}${run ? link("manifest.json", "Experiment manifest") : ""}</div>
+      </div>
+    </dialog>`;
+  const setup = $("#replay-setup");
+  const content = $("#replay-setup-content");
+  const datasetName = data().name;
+  let summary;
+  $("#open-replay-setup").onclick = async () => {
+    setup.showModal();
+    if (summary === undefined) {
+      content.innerHTML = '<p class="notice" role="status">Loading recorded settings…</p>';
+      try {
+        summary = await api(resultUrl(id, "summary.json"));
+      } catch {
+        if (token === epoch)
+          content.innerHTML = replaySetup(run, info, undefined, datasetName) + '<p class="notice">The recording summary could not be loaded.</p>';
+        return;
+      }
+    }
+    if (token === epoch) content.innerHTML = replaySetup(run, info, summary, datasetName);
+  };
   $("#replay-run").onchange = (e) => {
     state.replayId = e.target.value;
     state.time = 0;
+    syncReplayAddress();
     render();
   };
   hookViz();
   connectCellPanel();
   hookSelects();
   const redrawCharts = connectTimeZoom(id, info, (range) => {
-    paintRaster(info, state.time, range);
-    paintTrace($("#trace"), [trace], info.duration, state.time, range);
+    paintRaster(info, state.time, range, stimulus);
+    paintTrace($("#trace"), [trace], info.duration, state.time, range, stimulus);
   });
   connectPlayback(id, info, token, () => {
     drawMorph();
@@ -2664,6 +3229,11 @@ async function compare(token) {
     .sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]))
     .slice(0, 9);
   const comparableFields = [
+    ["Simulation duration (ms)", (x) => x.duration_ms],
+    ["Current (nA)", (x) => x.stimulus?.amplitude_na],
+    ["Stimulus onset (ms)", (x) => x.stimulus?.onset_ms],
+    ["Pulse width (ms)", (x) => x.stimulus?.duration_ms],
+    ["Target compartments per cell", (x) => x.compartment_counts?.target_per_cell],
     ["Timestep (ms)", (x) => x.dt_ms],
     [
       "Contact weight (µS)",
@@ -2841,6 +3411,23 @@ function runtimeCatalog(inventory, token) {
   connectRuntimeSource(selected, token);
 }
 
+function datasetSizeLabel(size) {
+  if (!size) return "Size unavailable";
+  const format = (bytes) => {
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) {
+      bytes /= 1024;
+      unit += 1;
+    }
+    return bytes.toFixed(unit === 0 ? 0 : unit >= 3 ? 2 : 1) + " " + units[unit];
+  };
+  const data = format(size.data_bytes);
+  if (!size.index_bytes) return data + " on disk";
+  const total = format(size.data_bytes + size.index_bytes);
+  return total + " on disk · " + data + " data + " + format(size.index_bytes) + " index";
+}
+
 async function catalog(token) {
   const inventory = await api("/api/catalog/manage");
   if (token !== epoch) return;
@@ -2851,7 +3438,7 @@ async function catalog(token) {
   }
   const isDataset = category === "datasets";
   const singular = isDataset ? "dataset" : "model";
-  const entries = inventory[category];
+  const entries = inventory[category].filter((entry) => !isDataset || !entry.hidden);
   const editing = entries.find((entry) => entry.id === state.catalogEdit);
   const parent = isDataset
     ? null
@@ -2874,6 +3461,7 @@ async function catalog(token) {
   const types = [
     ["minnie", "Prepared Minnie column"],
     ["l23", "L2/3 layer archive"],
+    ["cortical-archive", "Mouse visual cortex archive"],
   ];
   const labelFor = (entry) =>
     isDataset
@@ -2906,6 +3494,7 @@ async function catalog(token) {
       (entry) => `<div class="catalog-item">
     <div class="catalog-entry"><strong>${esc(entry.name)}</strong>
       <p>${esc(entry.revision)} · ${esc(labelFor(entry))}</p>
+      ${isDataset ? `<p>${esc(datasetSizeLabel(entry.size))}</p>` : ""}
       ${entry.notes ? `<p>${esc(entry.notes)}</p>` : ""}
     </div>
     <span class="pill ${entry.archived || entry.available === false ? "warn" : "ok"}">${entry.archived ? "Archived" : entry.available === false ? "Runtime unavailable" : "Active"}</span>
@@ -3090,18 +3679,110 @@ async function render() {
       );
   }
 }
+function showComputeStatus(info) {
+  const labels = {
+    unavailable: "Unavailable",
+    standby: "Standby",
+    started: "Online",
+  };
+  const status = Object.hasOwn(labels, info.compute_status) ? info.compute_status : "unavailable";
+  const title = info.scheduler === "slurm" ? "Slurm compute" : "Local compute";
+  const name = $("#service-name");
+  const detail = $("#service-detail");
+  if (name.textContent !== title) name.textContent = title;
+  if (detail.textContent !== labels[status]) detail.textContent = labels[status];
+  $("#service-dot").dataset.computeState = status;
+  $("#compute-details").disabled = info.scheduler !== "slurm";
+}
+
+const computeDialog = $("#compute-dialog");
+let computeTimer;
+let checkingCompute = false;
+
+function computeNodeLabel(node) {
+  const state = node.state;
+  if (state.includes("#")) return "Starting";
+  if (state.includes("%")) return "Shutting down";
+  if (state.includes("~")) return "Powered off";
+  if (state.includes("!")) return "Shutdown requested";
+  if (state.includes("*")) return "Not responding";
+  const label = state.replace(/[^a-z_].*$/, "").replaceAll("_", " ");
+  return label ? label[0].toUpperCase() + label.slice(1) : "Unknown";
+}
+
+function showComputeResources(info) {
+  const content = $("#compute-content");
+  if (!info.scheduler_ready) {
+    content.innerHTML = '<div class="empty">Slurm is not responding. Retrying…</div>';
+    return;
+  }
+  if (!info.nodes.length) {
+    content.innerHTML = '<div class="empty">Slurm reports no visible nodes.</div>';
+    return;
+  }
+  const nodes = info.nodes;
+  const sum = (field) => nodes.reduce((total, node) => total + node[field], 0);
+  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+  const cpus = (allocated, total) => number.format(allocated) + " / " + number.format(total);
+  const memory = (allocated, total) => cpus(allocated / 1024, total / 1024) + " GiB";
+  const online = nodes.filter((node) => node.status === "started").length;
+  content.innerHTML = `
+    <p class="compute-description">Studio partition <strong>${esc(info.partition)}</strong> · Allocated / configured capacity</p>
+    <dl class="compute-summary">
+      <div><dt>Nodes online</dt><dd>${cpus(online, nodes.length)}</dd></div>
+      <div><dt>CPUs</dt><dd>${cpus(sum("cpus_allocated"), sum("cpus"))}</dd></div>
+      <div><dt>Memory</dt><dd>${memory(sum("memory_allocated_mib"), sum("memory_mib"))}</dd></div>
+    </dl>
+    <div class="compute-table-wrap">
+      <table class="compute-table" aria-label="Slurm nodes">
+        <thead><tr><th scope="col">Node</th><th scope="col">State</th><th scope="col">CPUs</th><th scope="col">Memory</th></tr></thead>
+        <tbody>${nodes.map((node) => {
+          const partitions = Object.entries(node.partitions).map(([name, availability]) =>
+            availability === "up" ? name : name + " (" + availability + ")").join(", ");
+          return `
+            <tr>
+              <th scope="row">${esc(node.name)}<small>${esc(partitions)}</small></th>
+              <td data-state="${esc(node.status)}">${esc(computeNodeLabel(node))}${node.reason ? `<small>${esc(node.reason)}</small>` : ""}</td>
+              <td>${cpus(node.cpus_allocated, node.cpus)}</td>
+              <td>${memory(node.memory_allocated_mib, node.memory_mib)}</td>
+            </tr>`;
+        }).join("")}</tbody>
+      </table>
+    </div>`;
+}
+
+async function refreshComputeStatus() {
+  if (checkingCompute) return;
+  checkingCompute = true;
+  clearTimeout(computeTimer);
+  const resources = computeDialog.open;
+  try {
+    const info = await api("/api/compute/status" + (resources ? "?resources=1" : ""));
+    showComputeStatus(info);
+    if (resources && computeDialog.open) showComputeResources(info);
+  } catch {
+    showComputeStatus({ scheduler: state.catalog.scheduler, compute_status: "unavailable" });
+    if (resources && computeDialog.open) showComputeResources({ scheduler_ready: false });
+  } finally {
+    checkingCompute = false;
+    computeTimer = setTimeout(refreshComputeStatus, computeDialog.open && !resources ? 0 : 10000);
+  }
+}
+
+$("#compute-details").onclick = () => {
+  $("#compute-content").innerHTML = '<div class="empty" role="status">Loading Slurm resources…</div>';
+  computeDialog.showModal();
+  refreshComputeStatus();
+};
+
 (async () => {
   try {
     state.catalog = await api("/api/catalog");
     if (!state.catalog.datasets.some((d) => d.id === state.dataset))
       state.dataset = state.catalog.datasets[0].id;
     fillDatasetPicker();
-    $("#service-name").textContent =
-      state.catalog.scheduler === "slurm" ? "Genoa compute" : "Local compute";
-    $("#service-detail").textContent =
-      state.catalog.scheduler === "slurm"
-        ? "Slurm connected"
-        : "Development queue";
+    showComputeStatus(state.catalog);
+    if (state.catalog.scheduler === "slurm") computeTimer = setTimeout(refreshComputeStatus, 10000);
     $("#dataset").onchange = () => {
       state.dataset = $("#dataset").value;
       state.detail = null;

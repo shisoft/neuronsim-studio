@@ -41,15 +41,19 @@ REVERSALS = (0.0, -80.0)
 
 
 def wiring(source, kind, roots):
-    with (source / ("column/edges.csv" if kind == "minnie" else "L23_all.csv")).open() as stream:
+    edges, nodes = {
+        "minnie": ("column/edges.csv", "column/nodes.csv"),
+        "cortical-archive": ("contacts.csv", "cells.csv"),
+    }.get(kind, ("L23_all.csv", None))
+    with (source / edges).open() as stream:
         pairs = Counter()
         for row in csv.DictReader(stream):
             pre, post = (row[f"{side}_pt_root_id"] for side in ("pre", "post"))
             if pre in roots and post in roots:
                 pairs[roots[pre], roots[post]] += int(row.get("n_syn", 1))
     inhibitory = np.zeros(len(roots), dtype=bool)
-    if kind == "minnie":
-        with (source / "column/nodes.csv").open() as stream:
+    if nodes:
+        with (source / nodes).open() as stream:
             for row in csv.DictReader(stream):
                 if row["root_id"] in roots:
                     inhibitory[roots[row["root_id"]]] = row["ei_class"] == "I"
@@ -111,6 +115,7 @@ def run_hh(ids, pairs, inhibitory, spec, parameters, threads):
     for clamp in stimuli:
         clamp.delay, clamp.dur, clamp.amp = spec["onset"], spec["pulse"], spec["amplitude"]
     recording = PopulationRecording(h, pc, cells)
+    print("Studio stage: integrating", flush=True)
     h.finitialize(parameters["initial_voltage_mv"])
     partition.verify(h, sections)
     stop = 0
@@ -171,6 +176,7 @@ def run_lif(ids, pairs, inhibitory, spec, parameters):
     spike_times, spike_roots = [], []
     refractory_until = np.zeros(size, dtype=int)
     refractory_steps = round(parameters["refractory_ms"] / DT)
+    print("Studio stage: integrating", flush=True)
     started = time.perf_counter()
     for step in range(1, steps + 1):
         h.fadvance()
@@ -207,13 +213,15 @@ def run(runtime, manifest, output, threads, overrides):
     parameters = {**model["parameters"], **overrides}
     if runtime == "hh":
         parameters["gl_s_cm2"] *= parameters.pop("passive_leak_scale", 1)
-    print(f"Starting fixed-step simulation for {len(ids)} cells · {model['solver']}", flush=True)
+    print("Studio stage: building", flush=True)
+    print(f"Building {len(ids)} cells · {model['solver']}", flush=True)
     if runtime == "hh":
         threads = min(threads, len(ids))
         result = run_hh(ids, pairs, inhibitory, spec, parameters, threads)
     else:
         threads = 1
         result = run_lif(ids, pairs, inhibitory, spec, parameters)
+    print("Studio stage: saving", flush=True)
     times, voltage, spike_times, spike_roots = result
     if not np.isfinite(voltage).all() or len(times) != round(spec["duration"] / (DT * STRIDE)) + 1:
         raise RuntimeError("Invalid point model recording")

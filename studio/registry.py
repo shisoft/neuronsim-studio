@@ -1,11 +1,13 @@
 """Persistent dataset and model catalog for a trusted Studio host."""
 import csv
+import os
 from pathlib import Path
 import re
+import sqlite3
 from threading import RLock
 from uuid import uuid4
 
-from .catalog import Dataset, read_json, write
+from .catalog import CORTICAL_ARCHIVE, Dataset, read_json, write
 from .hh_morphology import MODEL as HH_MORPHOLOGY, RUNTIME as HH_MORPHOLOGY_RUNTIME
 from .model_parameters import PARAMETERS, runtime_parameters, validate_overrides
 from .point_models import POINT_MODELS
@@ -14,6 +16,7 @@ from .point_models import POINT_MODELS
 DATA_KINDS = {
     "minnie": ("Minnie cortical column", "Wiring v943 · skeletons v661"),
     "l23": ("Layer 2/3 archive", "October 2026 archive"),
+    CORTICAL_ARCHIVE: ("Mouse visual cortex archive", "November 2026 archive"),
 }
 BUILTIN_MODELS = {**POINT_MODELS, HH_MORPHOLOGY_RUNTIME: HH_MORPHOLOGY}
 MODEL_NAMES = {
@@ -135,9 +138,9 @@ class Registry:
                 return path.read_text(errors="replace")
         raise KeyError("Runtime source unavailable")
 
-    def listing(self):
+    def listing(self, *, include_sizes=False):
         with self.lock:
-            return {
+            result = {
                 "datasets": list(self.entries["datasets"].values()),
                 "models": [{**entry, "available": self.available(entry["runtime"]),
                             "point_model": entry["runtime"] in POINT_MODELS}
@@ -146,6 +149,14 @@ class Registry:
                 "parameters": PARAMETERS,
                 "dataset_roots": [str(root) for root in self.roots],
             }
+            if include_sizes:
+                datasets = self.datasets.copy()
+        if include_sizes:
+            result["datasets"] = [
+                {**entry, "size": datasets[entry["id"]].storage_size}
+                for entry in result["datasets"]
+            ]
+        return result
 
     def model(self, key):
         if not isinstance(key, str) or key not in self.entries["models"]:
@@ -167,23 +178,34 @@ class Registry:
         paths = {
             "minnie": ("column/nodes.csv", "column/edges.csv", "column/summary.json", "reconstructions/manifest.json"),
             "l23": ("L23_all.csv",),
+            CORTICAL_ARCHIVE: ("contacts.csv", "cells.csv"),
         }[kind]
         for name in paths:
             file = root / name
             if not file.is_file() or not file.resolve().is_relative_to(root):
                 raise ValueError(f"Dataset folder needs a local {name}")
         dataset = Dataset("validation", root, kind=kind)
-        files = list(dataset.swc.glob("*.swc"))
-        if not files or any(not file.resolve().is_relative_to(root) for file in files):
+        if not dataset.swc.is_dir() or not dataset.swc.resolve().is_relative_to(root):
             raise ValueError("Dataset folder needs SWC files within its own skeleton directory")
-        if kind == "l23":
-            with (root / "L23_all.csv").open(newline="") as stream:
+        with os.scandir(dataset.swc) as directory:
+            files = set()
+            for file in directory:
+                if not file.name.endswith(".swc"):
+                    continue
+                if file.is_symlink() and not Path(file.path).resolve().is_relative_to(root):
+                    raise ValueError("Dataset folder needs SWC files within its own skeleton directory")
+                if file.is_file():
+                    files.add(file.name[:-4])
+        if not files:
+            raise ValueError("Dataset folder needs SWC files within its own skeleton directory")
+        if not dataset.minnie:
+            with dataset.contacts.open(newline="") as stream:
                 fields = set(csv.DictReader(stream).fieldnames or ())
             required = {"pre_pt_root_id", "post_pt_root_id"} | {
                 f"{side}_pt_position_{axis}" for side in ("pre", "post") for axis in "xyz"
             }
             if not required.issubset(fields):
-                raise ValueError("L2/3 contacts require neuron IDs and both endpoint coordinates")
+                raise ValueError("Archive contacts require neuron IDs and both endpoint coordinates")
         try:
             cells = dataset.cells
             if not cells or any(not re.fullmatch(r"[0-9]{1,20}", key) for key in cells):
@@ -192,10 +214,10 @@ class Registry:
                 raise ValueError("Dataset has no usable geometry")
             if kind == "minnie":
                 records = {row["root_id"]: row for row in read_json(root / paths[-1])["records"]}
-                if set(cells) - records.keys() or any(not (dataset.swc / f"{key}.swc").is_file() for key in cells):
+                if cells.keys() - records.keys() or cells.keys() - files:
                     raise ValueError("Each Minnie node needs a reconstruction manifest entry and SWC file")
-            dataset.connectivity
-        except (KeyError, IndexError, OSError, TypeError, ValueError) as error:
+            dataset.validate_connectivity()
+        except (KeyError, IndexError, OSError, TypeError, ValueError, sqlite3.Error) as error:
             raise ValueError(f"Cannot read the prepared dataset ({error})") from error
         return str(root.resolve())
 
@@ -238,6 +260,11 @@ class Registry:
                 "name": text(body.get("name", existing.get("name")), "Name", 100),
                 "notes": text(body.get("notes", existing.get("notes", "")), "Notes", 2000, required=False),
             }
+            if category == "datasets":
+                hidden = body.get("hidden", existing.get("hidden", False))
+                if not isinstance(hidden, bool) or (hidden and not archived):
+                    raise ValueError("Only archived datasets can be hidden")
+                entry["hidden"] = hidden
             catalog = {**self.entries, category: {**self.entries[category], key: entry}}
             # Persist before making the new state visible to API requests.
             write(self.path, catalog)

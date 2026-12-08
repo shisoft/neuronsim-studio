@@ -1,5 +1,6 @@
 """Server-side dataset and recording access. Neuron IDs stay as strings."""
 from collections import Counter, defaultdict
+from contextlib import closing
 from functools import cached_property, lru_cache
 from pathlib import Path
 import csv
@@ -7,11 +8,13 @@ import gzip
 import json
 import math
 import os
+import sqlite3
 from uuid import uuid4
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
+CORTICAL_ARCHIVE = "cortical-archive"
 
 
 def read_json(path):
@@ -60,6 +63,9 @@ class Dataset:
         self.name = name or ("Minnie cortical column" if self.minnie else "Layer 2/3 archive")
         self.revision = revision or ("Wiring v943 · skeletons v661" if self.minnie else "October 2026 archive")
         self.swc = self.path / ("reconstructions/swc" if self.minnie else "SWC_L23")
+        if self.kind == CORTICAL_ARCHIVE:
+            self.swc = self.path / "swc"
+        self.contacts = self.path / ("contacts.csv" if self.kind == CORTICAL_ARCHIVE else "L23_all.csv")
 
     @cached_property
     def cells(self):
@@ -69,17 +75,21 @@ class Dataset:
                                "position": [float(r[k]) for k in ("x_um", "y_um", "z_um")], "eligible": True}
                 for r in rows(self.path / "column/nodes.csv")
             }
+        labels = {}
+        if self.kind == CORTICAL_ARCHIVE:
+            labels = {r["root_id"]: (r["cell_type"], r["ei_class"]) for r in rows(self.path / "cells.csv")}
         result = {}
         for path in sorted(self.swc.glob("*.swc")):
             points = np.loadtxt(path, usecols=(1, 2, 3, 4, 5), ndmin=2)
             soma = points[points[:, 0] == 1][0, 1:4]
-            result[path.stem] = {"id": path.stem, "type": "L2/3", "ei": "",
+            cell_type, ei = labels[path.stem] if self.kind == CORTICAL_ARCHIVE else ("L2/3", "")
+            result[path.stem] = {"id": path.stem, "type": cell_type, "ei": ei,
                                  "position": soma.tolist(), "eligible": bool((points[:, 4] > 0).all())}
         return result
 
     @cached_property
     def connectivity(self):
-        path = self.path / ("column/edges.csv" if self.minnie else "L23_all.csv")
+        path = self.path / "column/edges.csv" if self.minnie else self.contacts
         incoming, outgoing = defaultdict(Counter), defaultdict(Counter)
         for row in rows(path):
             pre, post = row["pre_pt_root_id"], row["post_pt_root_id"]
@@ -89,9 +99,102 @@ class Dataset:
                 outgoing[pre][post] += count
         return incoming, outgoing
 
+    @property
+    def index_path(self):
+        path = self.path / ".studio-index/dataset.sqlite3"
+        return path if self.minnie and path.is_file() else None
+
+    @cached_property
+    def storage_size(self):
+        """Count logical file bytes once for this prepared dataset revision."""
+        index = self.path / ".studio-index"
+        try:
+            reported = read_json(index / "size-report.json").get("source_bytes")
+            if type(reported) is not int or reported < 0:
+                reported = None
+        except (OSError, ValueError, AttributeError):
+            reported = None
+        if not self.path.is_dir():
+            return None
+
+        def files_size(root, skip=None):
+            def raise_error(error):
+                raise error
+
+            total = 0
+            for folder, dirs, files in os.walk(root, onerror=raise_error):
+                if skip in dirs and Path(folder) == root:
+                    dirs.remove(skip)
+                total += sum((Path(folder) / name).stat().st_size for name in files)
+            return total
+
+        try:
+            data_bytes = reported if reported is not None else files_size(self.path, index.name)
+            index_bytes = files_size(index) if index.is_dir() else 0
+        except OSError:
+            return None
+        return {"data_bytes": data_bytes, "index_bytes": index_bytes}
+
+    def open_index(self):
+        path = self.index_path.resolve()
+        if not path.is_relative_to(self.path.resolve()):
+            raise ValueError("Dataset index must be inside its dataset directory")
+        return closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True))
+
+    def validate_connectivity(self):
+        if not self.index_path:
+            self.connectivity
+            return
+        summary = read_json(self.path / "column/summary.json")
+        with self.open_index() as db:
+            if db.execute("PRAGMA user_version").fetchone() != (1,):
+                raise ValueError("Unsupported dataset index format")
+            roots = {root for root, in db.execute("SELECT root_id FROM cells")}
+            if roots != self.cells.keys():
+                raise ValueError("Index and dataset have different cell IDs")
+            pairs, contacts = db.execute("SELECT count(*), sum(n_syn) FROM edges").fetchone()
+            if (pairs, contacts) != (summary["internal_directed_pairs"], summary["internal_anatomical_synapses"]):
+                raise ValueError("Index and dataset have different connectivity totals")
+
+    @cached_property
+    def degrees(self):
+        if not self.index_path:
+            return tuple({key: counts.total() for key, counts in direction.items()}
+                         for direction in self.connectivity)
+        with self.open_index() as db:
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='degrees'").fetchone():
+                entries = db.execute("SELECT c.root_id, d.incoming, d.outgoing FROM degrees d JOIN cells c USING (cell_key)")
+                incoming, outgoing = {}, {}
+                for root, inc, out in entries:
+                    incoming[root], outgoing[root] = inc, out
+                return incoming, outgoing
+            return tuple(dict(db.execute(
+                f"SELECT c.root_id, d.total FROM (SELECT {side}_key AS cell_key, sum(n_syn) AS total "
+                f"FROM edges GROUP BY {side}_key) d JOIN cells c USING (cell_key)"))
+                for side in ("post", "pre"))
+
+    def topology(self, roots):
+        incoming, outgoing = self.degrees
+        if len(roots) == len(self.cells):
+            return {"retained": sum(outgoing.values()), "incoming_cut": 0, "outgoing_cut": 0}
+        if self.index_path:
+            with self.open_index() as db:
+                db.execute("CREATE TEMP TABLE selected(cell_key INTEGER PRIMARY KEY)")
+                db.executemany("INSERT INTO selected SELECT cell_key FROM cells WHERE root_id = ?",
+                               ((root,) for root in roots))
+                inside, = db.execute(
+                    "SELECT coalesce(sum(n_syn), 0) FROM selected s "
+                    "CROSS JOIN edges e ON e.pre_key = s.cell_key "
+                    "WHERE e.post_key IN (SELECT cell_key FROM selected)").fetchone()
+        else:
+            inside = sum(n for root in roots for peer, n in self.connectivity[1][root].items() if peer in roots)
+        return {"retained": inside,
+                "incoming_cut": sum(incoming.get(root, 0) for root in roots) - inside,
+                "outgoing_cut": sum(outgoing.get(root, 0) for root in roots) - inside}
+
     def payload(self):
-        incoming, outgoing = self.connectivity
-        items = [{**cell, "incoming": incoming[cell["id"]].total(), "outgoing": outgoing[cell["id"]].total()}
+        incoming, outgoing = self.degrees
+        items = [{**cell, "incoming": incoming.get(cell["id"], 0), "outgoing": outgoing.get(cell["id"], 0)}
                  for cell in self.cells.values()]
         return {"id": self.key, "name": self.name, "revision": self.revision, "kind": self.kind, "cells": items}
 
@@ -100,18 +203,26 @@ class Dataset:
         path = self.swc / f"{root}.swc"
         raw = np.loadtxt(path, ndmin=2)
         ids = {int(row[0]): i for i, row in enumerate(raw)}
-        incoming, outgoing = self.connectivity
         def partners(items):
             return [{"id": peer, "count": count, "type": self.cells[peer]["type"]}
-                    for peer, count in items.most_common(75)]
+                    for peer, count in items]
+        if self.index_path:
+            with self.open_index() as db:
+                incoming, outgoing = (partners(db.execute(
+                    f"SELECT p.root_id, e.n_syn FROM edges e JOIN cells p ON p.cell_key = e.{peer}_key "
+                    f"WHERE e.{side}_key = (SELECT cell_key FROM cells WHERE root_id = ?) "
+                    "ORDER BY e.n_syn DESC, p.root_id LIMIT 75", (root,)))
+                    for side, peer in (("post", "pre"), ("pre", "post")))
+        else:
+            incoming, outgoing = (partners(direction[root].most_common(75)) for direction in self.connectivity)
         return {**cell, "points": raw[:, 2:5].tolist(), "types": raw[:, 1].astype(int).tolist(),
                 "parents": [ids.get(int(parent), -1) for parent in raw[:, 6]],
-                "incoming": partners(incoming[root]), "outgoing": partners(outgoing[root])}
+                "incoming": incoming, "outgoing": outgoing}
 
     @cached_property
     def synapse_locations(self):
         """Index anatomical endpoints in the same micrometers as the SWCs."""
-        path = self.path / ("column/synapses.csv.gz" if self.minnie else "L23_all.csv")
+        path = self.path / "column/synapses.csv.gz" if self.minnie else self.contacts
         if not path.is_file():
             return None
         columns = {side: [f"{side}_pt_position_{axis}" for axis in "xyz"]
@@ -184,7 +295,9 @@ class Recording:
         events = self.spike_events
         step = max(1, (len(events) + cap - 1) // cap)
         stimulus = self.summary.get("stimulus", {})
+        video = self.summary.get("propagation_video") if (self.folder / "propagation.mp4").is_file() else None
         return {"ids": self.ids, "duration": float(self.t[-1]), "samples": len(self.t), "stimulus": stimulus,
+                "propagation_video": video,
                 "counts": {root: len(self.events.get(root, ())) for root in self.ids},
                 "first": {root: times[0] for root, times in self.events.items() if times},
                 "events": events[::step], "events_decimated": step > 1,

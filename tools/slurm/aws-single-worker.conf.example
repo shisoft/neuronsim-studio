@@ -1,0 +1,27 @@
+ClusterName=neuronsim-aws
+SlurmctldHost=studio-head(HEAD_PRIVATE_IP)
+SlurmUser=slurm
+AuthType=auth/munge
+StateSaveLocation=/var/spool/slurmctld
+SlurmdSpoolDir=/var/spool/slurmd
+SlurmctldPort=6817
+SlurmdPort=6818
+SchedulerType=sched/backfill
+# Let backfill handle batch jobs on Ubuntu 24.04 Slurm 23.11 without SlurmDBD.
+SchedulerParameters=defer_batch,sched_interval=-1,bf_interval=5
+SelectType=select/cons_tres
+SelectTypeParameters=CR_Core_Memory
+ProctrackType=proctrack/cgroup
+TaskPlugin=task/cgroup,task/affinity
+JobAcctGatherType=jobacct_gather/cgroup
+JobCompType=jobcomp/filetxt
+JobCompLoc=/var/spool/slurmctld/job-completions.log
+MinJobAge=86400
+SlurmctldParameters=cloud_dns
+ResumeProgram=/usr/local/libexec/neuronsim/ec2-resume
+SuspendProgram=/usr/local/libexec/neuronsim/ec2-suspend
+ResumeTimeout=420
+SuspendTimeout=120
+SuspendTime=300
+NodeName=studio-worker NodeAddr=WORKER_PRIVATE_IP WORKER_TOPOLOGY RealMemory=WORKER_ALLOCATABLE_MEMORY State=CLOUD
+PartitionName=neuronsim Nodes=studio-worker Default=YES MaxTime=UNLIMITED State=UP

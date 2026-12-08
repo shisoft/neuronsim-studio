@@ -1,0 +1,49 @@
+Region: us-east-2
+Image:
+  Os: ubuntu2404
+CustomS3Bucket: ARTIFACT_BUCKET
+HeadNode:
+  InstanceType: t3.medium
+  Networking:
+    SubnetId: HEAD_SUBNET_ID
+    ElasticIp: true
+  Ssh:
+    KeyName: EC2_KEY_NAME
+    AllowedIps: TRUSTED_SSH_CIDR
+  Iam:
+    AdditionalIamPolicies:
+      - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+    S3Access:
+      - BucketName: ARTIFACT_BUCKET
+        KeyName: studio-bootstrap/*
+Scheduling:
+  Scheduler: slurm
+  SlurmSettings:
+    ScaledownIdletime: 5
+    EnableMemoryBasedScheduling: true
+  SlurmQueues:
+    - Name: neuronsim
+      CapacityType: ONDEMAND
+      JobExclusiveAllocation: true
+      Networking:
+        SubnetIds:
+          - WORKER_SUBNET_ID
+        AssignPublicIp: true
+      ComputeResources:
+        - Name: cpu
+          Instances:
+            - InstanceType: m7a.large
+          MinCount: 0
+          MaxCount: 2
+Monitoring:
+  Logs:
+    CloudWatch:
+      Enabled: true
+      RetentionInDays: 7
+      DeletionPolicy: Delete
+  Dashboards:
+    CloudWatch:
+      Enabled: false
+Tags:
+  - Key: Project
+    Value: NeuronSimStudio

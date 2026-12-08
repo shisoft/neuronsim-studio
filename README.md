@@ -8,8 +8,10 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
   The skeleton legend displays and toggles anatomical pre- and postsynaptic endpoints for contacts within the dataset.
 - **Experiment** with a dataset revision, channel model, and parameters. Select which cells to simulate, which to stimulate, and which sites to record. Preview the contacts removed by subsetting before launch.
   New experiments include all usable cells. Use **Stimulus neurons** to search the simulation selection by root ID, cell type, or polarity, or choose a soma with **Pick on soma map**.
+  Click **Sweep** beside an editable setting in **Model and protocol** to enter multiple values in that field. Preview and submit up to 16 combinations using the same dataset, model, and cells. Enter `native` to include the model’s native compartment counts.
   Morphology-based models accept a target compartment count per cell. The field starts with the rounded average of the selected cells’ native counts, estimated from a sample for large selections. Leaving it untouched or clearing a custom value uses each cell’s native discretization. With a custom target, Studio retains every cable section, uses odd segment counts, and distributes additional pairs by section length. A cell with more sections than the target keeps one compartment per section. Completed runs show the actual total and per-cell range.
 - **Runs** shows the scheduler state, progress, logs, results, and cancellation. Duplicating a run creates a new attempt with editable inputs.
+  Sweeps group their runs in one place. Retry an unsuccessful combination or open two completed combinations in **Compare**. Each job log includes downloadable input provenance and, once captured, worker runtime versions. Progress shows worker startup, input preparation, cell building, simulation, and recording publication.
   Completed jobs show wall-clock execution time separately from simulated time. Wall time excludes queueing. An approximate value on a historical run comes from its log timestamps.
 - **Replay** synchronizes 3D morphology, spike rasters, and recorded voltage traces on one time cursor. Click a spike to jump to its cell and time.
   The Soma map colors each recorded cell by voltage and marks spikes from the last simulated millisecond.
@@ -34,7 +36,9 @@ Use the Python environment from a NeuronSim checkout with NumPy and NEURON insta
 
 Open `http://127.0.0.1:8767`. With the original local checkout layout, Studio discovers the two datasets and four saved references automatically. Local jobs run one at a time. To use Slurm or change file paths, set `NEURONSIM_STUDIO_CONFIG` to a JSON configuration file based on [the example](docs/studio.example.json). Start the server on the Slurm node and reach it through an SSH loopback tunnel.
 
-The current browser workflow supports the Minnie column and L2/3 archive with the published and downloaded profiles. It records population soma voltage and spikes. Minnie also supports selected branch-voltage probes. The Web UI submits single-process threaded jobs; the Slurm CLI still supports pre-sharded MPI Minnie runs. The current server binds to loopback for development and assumes a trusted local user.
+The current browser workflow supports the Minnie column and L2/3 archive with the published and downloaded profiles. It records population soma voltage and spikes. Minnie also supports selected branch-voltage probes. The Web UI submits single-process threaded jobs; the Slurm CLI still supports pre-sharded MPI Minnie runs.
+
+Studio listens on loopback by default. To enable access on a trusted LAN, set `listen_addresses` to `["127.0.0.1", "192.168.10.239"]` and `trusted_clients` to `["192.168.10.0/24"]` in the host configuration. Use the configured IP in the browser URL. Everyone on an allowed subnet can manage datasets and jobs because Studio assumes trusted users.
 
 The downloaded model uses the existing `rerun.py` adapter alongside its compiled mechanism library and `cell_no_field.py`. Configure that path on each host. For a published-only workspace, leave `custom_launcher` unset.
 

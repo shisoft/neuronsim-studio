@@ -1,0 +1,64 @@
+Region: us-east-2
+Image:
+  Os: ubuntu2404
+CustomS3Bucket: ARTIFACT_BUCKET
+HeadNode:
+  InstanceType: t3.medium
+  Networking:
+    SubnetId: STUDIO_SUBNET_ID
+    ElasticIp: true
+    AdditionalSecurityGroups:
+      - NFS_CLIENT_SG
+      - STUDIO_BACKEND_SG
+  Ssh:
+    KeyName: EC2_KEY_NAME
+    AllowedIps: STUDIO_STORAGE_IP/32
+  CustomActions:
+    OnNodeStart:
+      Script: s3://ARTIFACT_BUCKET/studio-bootstrap/mount-studio-workspace.sh
+      Args: ["STUDIO_STORAGE_IP"]
+  Iam:
+    AdditionalIamPolicies:
+      - Policy: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+    S3Access:
+      - BucketName: ARTIFACT_BUCKET
+        KeyName: studio-bootstrap/*
+Scheduling:
+  Scheduler: slurm
+  SlurmSettings:
+    ScaledownIdletime: 5
+    EnableMemoryBasedScheduling: true
+  SlurmQueues:
+    - Name: neuronsim
+      CapacityType: ONDEMAND
+      JobExclusiveAllocation: true
+      Networking:
+        SubnetIds: [STUDIO_SUBNET_ID]
+        AssignPublicIp: true
+        AdditionalSecurityGroups: [NFS_CLIENT_SG]
+      CustomActions:
+        OnNodeStart:
+          Script: s3://ARTIFACT_BUCKET/studio-bootstrap/mount-studio-workspace.sh
+          Args: ["STUDIO_STORAGE_IP"]
+      Iam:
+        S3Access:
+          - BucketName: ARTIFACT_BUCKET
+            KeyName: studio-bootstrap/*
+      ComputeResources:
+        - Name: cpu
+          Instances:
+            - InstanceType: r7a.4xlarge
+          MinCount: 0
+          MaxCount: 2
+Monitoring:
+  Logs:
+    CloudWatch:
+      Enabled: true
+      RetentionInDays: 14
+      DeletionPolicy: Delete
+  Dashboards:
+    CloudWatch:
+      Enabled: false
+Tags:
+  - Key: Project
+    Value: NeuronSimStudio

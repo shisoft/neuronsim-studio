@@ -14,6 +14,68 @@ The installer provisions Munge, the Slurm controller, the compute daemon, and th
 
 Jobs inherit the partition's wall-time policy unless the host JSON sets `time` or a CLI submission passes `--time`. New Genoa installs use `MaxTime=UNLIMITED`. To update an existing Genoa install, use `sudoedit /etc/slurm/slurm.conf` and set `MaxTime=UNLIMITED` on the `PartitionName=neuronsim` line. Apply the edit with `sudo scontrol reconfigure` and confirm it with `scontrol show partition neuronsim`.
 
+## AWS head with one on-demand worker
+
+Install [the cloud Slurm example](../tools/slurm/aws-single-worker.conf.example) as `/etc/slurm/slurm.conf` on both Ubuntu hosts. Use their private addresses, the topology from `slurmd -C` on the worker, and a `RealMemory` value below the detected memory. Use the same Slurm version and Munge key on both hosts. Run `slurmctld` on the head and enable `slurmd` at boot on the worker. Use the cgroup settings from the Genoa installer on the worker.
+
+Install [the EC2 power hook](../tools/slurm/ec2-power.sh) on the head as `/usr/local/libexec/neuronsim/ec2-power.sh`, owned by root and executable. In that directory, link `ec2-resume` and `ec2-suspend` to `ec2-power.sh`. Create a root-owned `/etc/slurm/aws-worker.conf` readable by the `slurm` user with `aws_region`, `worker_node` and `worker_instance` set to the EC2 region, Slurm node name and EC2 instance ID. Install the AWS CLI at `/usr/local/bin/aws`. The head's instance role needs `ec2:StartInstances` and `ec2:StopInstances` on that worker's instance ARN.
+
+The worker mounts the same absolute code, dataset and run paths as the head. For a single worker, the head's EBS data disk can export code and datasets read-only and runs read-write over private NFSv4 with root squashing. Give the Studio service and its jobs the same UID and GID. Use a `RequiresMountsFor=` drop-in for `slurmd` covering all three paths. Allow worker-to-head TCP 6817 and 2049 and head-to-worker TCP 6818 between the hosts' security groups.
+
+Slurm queues the job and calls the resume hook when it needs the node. A job stays in the queue or in `CONFIGURING` until the worker mounts storage, starts `slurmd`, and registers. Slurm invokes the suspend hook after 300 idle seconds. A submission during shutdown waits through the transition and resumes the worker when it can accept work. `sinfo -N -o '%N %T %E'` shows the worker state. `journalctl -t neuronsim-ec2-power` on the head shows the EC2 calls. Submit a one-cell Studio experiment from standby and another while the worker is online. After idle shutdown, verify EC2 reports `stopped` and open both recordings in Replay.
+
+## AWS ParallelCluster with multiple on-demand workers
+
+### Validated deployment
+
+The Ohio pilot ran ParallelCluster 3.16.3 on Ubuntu 24.04. A 2-vCPU `t3.medium` head hosted Studio, and the `neuronsim` partition had zero minimum workers and two maximum `r7a.4xlarge` workers. Each worker offered 16 vCPUs and 128 GiB of RAM. Slurm reserved one node per job.
+
+| Check | Pilot result |
+| --- | --- |
+| Start from zero workers | The first Studio submission launched one worker. |
+| Scale for concurrent jobs | The second submission launched a second worker. Two synthetic 512-cell runs each used 16 vCPUs and started at the same time on separate nodes. |
+| Scale back to zero | Both workers terminated automatically with the five-minute idle timeout configured. |
+| Replay after scale-down | Studio served voltage traces for both completed runs after EC2 confirmed both workers had terminated. |
+
+The pilot stack and artifact bucket were removed. The pilot used synthetic input and the head's shared `/home`.
+
+### Live deployment
+
+The live Studio uses the `neuronsim-executor` ParallelCluster in Ohio. The original Studio head serves the existing HTTPS URL and authentication, and exports the persistent workspace to the new head and workers over private NFS. The original single-worker backend is retained for rollback with its Studio service disabled. During cutover, a published Minnie simulation completed through ParallelCluster, all eight prior run statuses were preserved, and all seven completed recordings passed Replay checks.
+
+The applied Standard On-Demand quota during the pilot was 38 vCPUs in Ohio. Running both 16-vCPU pilot workers, the 2-vCPU ParallelCluster head, and the 4-vCPU live head used all 38. Running the live Studio's 16-vCPU worker at the same time would require 54. Recheck the applied quota and running instances before scheduling a side-by-side test.
+
+### Provision and test
+
+Use the [ParallelCluster configuration](../tools/slurm/parallelcluster.yaml.example) to create a separate Slurm cluster. Replace the bucket, subnet, EC2 key, and trusted SSH range placeholders. The example uses a head and up to two small workers in Ohio. The versioned S3 bucket holds deployment artifacts. Studio uses the same `sbatch`, status, cancellation, and Replay paths it uses on other Slurm hosts.
+
+The example queue starts with zero workers and gives each job its own node. ParallelCluster launches up to two workers as needed and terminates a worker after five idle minutes. Size the queue's worker types, max counts, and Studio memory setting together. For two 16-vCPU, 128-GiB workers, use `r7a.4xlarge` and set Studio's `max_threads` to 16. Count the head, workers, and any other running Standard On-Demand instances against the regional quota.
+
+1. Create the cluster using `pcluster create-cluster --cluster-name NAME --cluster-configuration cluster.yaml`. The example uses public IPs for outbound bootstrap traffic and restricts SSH to the configured source. For private workers, use private subnets with the required outbound connectivity and set `AssignPublicIp: false`.
+2. On the head, choose a workspace that Slurm workers can mount at the same path. ParallelCluster's shared `/home` works for a temporary test. For durable datasets and recordings, mount separately managed shared storage and keep it independent of the cluster lifecycle.
+3. Stage the `NeuronSim-Studio` and `NeuronSim` checkouts under that workspace and install NEURON and its dependencies into `NeuronSim/.venv` on the cluster OS. Stage datasets and copy [the Studio settings](parallelcluster.studio.example.json) to `studio.json` in the workspace. Adjust the paths, memory, and thread cap to match the chosen worker.
+4. Run `sudo bash tools/slurm/setup-parallelcluster-head.sh /home/ubuntu/neuronsim ubuntu` from the Studio checkout. The service listens on loopback port 8770. Use an SSH or SSM tunnel to access it during testing. A public Studio deployment needs an authenticated reverse proxy.
+5. From Studio, submit one experiment while the fleet is empty and verify that only one worker starts. Submit another while the first job still owns its worker and verify Slurm allocates a second node. Check that both runs can be replayed after the workers terminate.
+
+For an SSM tunnel from your workstation, replace `HEAD_INSTANCE_ID` with the ParallelCluster head ID, then visit `http://127.0.0.1:8770`.
+
+```bash
+aws ssm start-session --region us-east-2 --target HEAD_INSTANCE_ID \
+  --document-name AWS-StartPortForwardingSession \
+  --parameters '{"portNumber":["8770"],"localPortNumber":["8770"]}'
+```
+
+### Production cutover and rollback
+
+The [production cluster template](../tools/slurm/parallelcluster.production.yaml.example) uses the current Studio head as the HTTPS entry point and storage server. The ParallelCluster head runs the Studio backend and Slurm. The head and workers mount `/srv/neuronsim/code` and `/srv/neuronsim/datasets` read-only and `/srv/neuronsim/runs` read-write. Restrict NFS access to the cluster nodes and TCP 8770 to the existing proxy. Keep the bootstrap bucket private. Use the head installer with an explicit settings file when the code directory is read-only.
+
+Give the production backend a unique `slurm_namespace` in its Studio settings. It must stay stable for the lifetime of the scheduler and change when the scheduler is replaced. Deploy the namespace-aware job adapter on the original head before switching traffic so rollback also rejects job receipts from the other deployment. Untagged receipts belong to the original `legacy` namespace.
+
+1. Choose storage that survives cluster replacement. Mount the Studio workspace on the head and workers at the same absolute paths, with matching service UID and GID. Stage the engine, datasets, catalog, and recordings. Test a representative production simulation and Replay through the authenticated endpoint.
+2. Quiesce submissions on the old Studio, drain its queue, and reconcile all run states against the old scheduler before the final copy. Slurm job IDs are local to each cluster. Keep historical attempts readable and make cancellation reject historical job receipts before attaching migrated runs to the new scheduler.
+3. Switch traffic only after verifying authentication, a new submission and cancellation, the expected worker count and idle scale-down, and playback of existing and new recordings. Keep the old deployment available for rollback.
+4. If rollback is needed, pause new submissions, drain the new queue, and preserve runs created after cutover before pointing traffic back. Reconcile job states with the scheduler that ran each job before transferring its recordings.
+
 ## Submit a smoke run
 
 Run these commands from the Studio checkout on the Slurm node. Set `NEURONSIM_REPO` to the separate engine checkout with its NEURON environment and ModelDB mechanism library built. Set `L23_DATA` to the absolute path of the dataset directory.
@@ -66,3 +128,5 @@ ssh -N -L 8768:127.0.0.1:8770 Shisoft-Genoa
 ```
 
 New browser experiments default to the host configuration’s `max_threads` and allow smaller counts. On Genoa the cap is 96, one usable hardware thread per physical core, with `physical_cores_only` enabled. Slurm allocates CPUs according to that setting and the batch step binds to hardware threads. Each job gets the chosen name, or an automatic name listing changes from the dataset’s default protocol, model, thread count, and selection counts. Automatically named jobs recalculate their label when duplicated. The scheduler name includes a unique attempt suffix while Studio displays the full label.
+
+For **Generate propagation video**, workers need `g++`, Pillow, and an FFmpeg build with `libx264`. Studio uses system FFmpeg when available. A shared engine environment can instead install `imageio-ffmpeg==0.6.0` for its packaged encoder. Video jobs stream compartment samples into the run workspace, remove rendering scratch files, and publish the MP4 with the usual recordings. The sampler uses the 0.1 ms recording grid and caps long videos at 1,201 frames.

@@ -1,7 +1,6 @@
 """Run a resolved Studio experiment using the installed NeuronSim engine."""
 import argparse
 from dataclasses import replace
-import hashlib
 import csv
 import importlib.util
 import json
@@ -12,8 +11,10 @@ import sys
 
 if __package__:
     from .model_parameters import apply_overrides, validate_overrides
+    from .provenance import runtime_versions, sha256
 else:
     from model_parameters import apply_overrides, validate_overrides
+    from provenance import runtime_versions, sha256
 
 
 def subset_csv(source, target, include):
@@ -63,6 +64,7 @@ def write_model_summary(output, manifest, overrides, compartments=None):
 
 
 def run(manifest, output, threads):
+    print("Studio stage: preparing", flush=True)
     output.mkdir(parents=True, exist_ok=True)
     os.environ.update(NEURON_MODULE_OPTIONS="-nogui", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
     if __package__:
@@ -76,9 +78,14 @@ def run(manifest, output, threads):
     spec = manifest["experiment"]
     roots = set(spec["simulate"])
     source = Path(manifest["data"])
-    for folder, hashes in ((source, manifest["input_sha256"]), (Path("/"), manifest.get("model_sha256", {}))):
+    inputs = ((source, manifest["input_sha256"]), (Path("/"), manifest.get("model_sha256", {})),
+              (Path("/"), manifest.get("code_sha256", {})))
+    versions = output / ".runtime.json.tmp"
+    versions.write_text(json.dumps(runtime_versions(), indent=2) + "\n")
+    versions.rename(output / "runtime.json")
+    for folder, hashes in inputs:
         for name, expected in hashes.items():
-            if hashlib.sha256((folder / name).read_bytes()).hexdigest() != expected:
+            if sha256(folder / name) != expected:
                 raise RuntimeError(f"Experiment input changed after submission ({name})")
     runtime = manifest.get("model_runtime", spec["model"])
     overrides = validate_overrides(manifest.get("model_overrides", {}), runtime)
@@ -132,21 +139,24 @@ def run(manifest, output, threads):
     elif custom or is_hh_morphology:
         network.load_published_model = simulation.load_published_model = load_model
 
-    if manifest.get("dataset_kind", spec["dataset"]) == "l23":
+    kind = manifest.get("dataset_kind", spec["dataset"])
+    if kind in {"l23", "cortical-archive"}:
         import run_l23
 
         run_l23.ROOT = engine
         inputs = output / "_inputs"
         morphology = inputs / "SWC_L23"
         morphology.mkdir(parents=True)
-        (inputs / "L23_all.csv").symlink_to(source / "L23_all.csv")
+        swc, contacts = ("swc", "contacts.csv") if kind == "cortical-archive" else ("SWC_L23", "L23_all.csv")
+        (inputs / "L23_all.csv").symlink_to(source / contacts)
         for root in roots:
-            (morphology / f"{root}.swc").symlink_to(source / "SWC_L23" / f"{root}.swc")
+            (morphology / f"{root}.swc").symlink_to(source / swc / f"{root}.swc")
 
         def choose(valid, _contacts, _limit):
             if valid != roots:
-                raise RuntimeError("Resolved L2/3 selection contains unusable cells")
+                raise RuntimeError("Resolved archive selection contains unusable cells")
             target, = spec["stimulate"]
+            print("Studio stage: building", flush=True)
             return [target, *sorted(valid - {target})]
 
         run_l23.choose_cells = choose
@@ -154,6 +164,8 @@ def run(manifest, output, threads):
                     "--output", str(output / "long_protocol"), "--threads", str(threads),
                     "--duration", str(spec["duration"]), "--amplitude", str(spec["amplitude"]),
                     "--synaptic-weight", str(spec["weight"]), "--max-cells", "0"]
+        if kind == "cortical-archive":
+            sys.argv.extend(("--cell-classes", str(source / "cells.csv")))
         run_l23.main()
     else:
         from neuronsim.cli import parse_args
@@ -171,6 +183,12 @@ def run(manifest, output, threads):
         branch.write_text(json.dumps(spec["branches"]))
         settings = replace(preset, contact_conductance_us=spec["weight"])
         network.PARAMETERS = simulation.PARAMETERS = settings
+        if spec.get("propagation_video"):
+            if __package__:
+                from .propagation_video import install as install_video
+            else:
+                from propagation_video import install as install_video
+            install_video(simulation, output, settings)
         simulation.make_protocols = lambda _args, cells: [
             config.Protocol("long_protocol", cells, spec["amplitude"], spec["onset"],
                             spec["pulse"], spec["duration"])
@@ -179,7 +197,15 @@ def run(manifest, output, threads):
                            "--output", str(output), "--duration-ms", str(spec["duration"]),
                            "--threads", str(threads), "--stimulus-reference", str(stimulus),
                            "--branch-roots", str(branch), "--inhibition"])
+        build = simulation.build_cells
+
+        def build_cells(*args, **kwargs):
+            print("Studio stage: building", flush=True)
+            return build(*args, **kwargs)
+
+        simulation.build_cells = build_cells
         simulation.run(args)
+    print("Studio stage: saving", flush=True)
     if custom:
         custom.annotate(output)
     if is_hh_morphology:
