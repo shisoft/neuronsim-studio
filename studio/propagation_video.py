@@ -35,7 +35,9 @@ def soma_color(voltage):
 # Absolute voltage, RGB, and brightness for an isolated cable.
 BRANCH_STOPS = (
     (-80, (52, 78, 152), .18),
-    (-65, (84, 143, 196), .25),
+    (-72, (49, 74, 99), .075),
+    (-69, (43, 60, 77), .05),
+    (-65, (45, 65, 84), .055),
     (-55, (91, 176, 122), .55),
     (0, (204, 206, 97), 1.15),
     (52, (255, 225, 115), 1.5),
@@ -52,7 +54,7 @@ def branch_palette():
 def draw_voltage_legends(draw, font):
     left, width = 272, 456
     palette = branch_palette()
-    ticks = tuple(stop[0] for stop in BRANCH_STOPS)
+    ticks = (-80, -65, -55, 0, 52)
     def branch_color(value):
         return tuple(palette[round((value - ticks[0]) * 10), :3].round().astype(int))
     for y, label, limits, ticks, color in (
