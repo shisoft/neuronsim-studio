@@ -980,6 +980,7 @@ function setStimulusTarget(spec, root, checked, single) {
   else spec.stimulate = spec.stimulate.filter((id) => id !== root);
 }
 
+const stimulusCollator = new Intl.Collator(undefined, { numeric: true });
 function stimulusPolarity(cell) {
   return { E: "Excitatory", I: "Inhibitory" }[cell.ei] || "Unknown";
 }
@@ -1208,6 +1209,11 @@ function experimentCellPicker(spec, l23, branchProbes) {
   const stimulusMarkup = `<div class="panel-body stimulus-picker">
     <p class="notice">Choose ${l23 ? "one stimulus neuron" : "stimulus neurons"} from this dataset. Picking a neuron also includes it in the simulation.</p>
     ${stimulusFilters("stimulus")}
+    <div class="row"><label>Sort by <select id="stimulus-sort">${options([
+      ["", "Dataset order"], ["id", "Root ID"], ["type", "Cell type"],
+      ["ei", "Polarity"], ["incoming", "Incoming count"], ["outgoing", "Outgoing count"],
+    ], ui.stimulusSort || "")}</select></label>
+      <button type="button" class="btn small" id="stimulus-direction"></button></div>
     <div id="stimulus-results" class="stimulus-results" role="group" aria-label="Matching stimulus neurons"></div>
     <div class="cell-actions"><span id="stimulus-match-count" class="muted" aria-live="polite"></span>
       ${button("Show more", 'type="button" id="stimulus-more"', "small")}</div>
@@ -1285,6 +1291,22 @@ function experimentCellPicker(spec, l23, branchProbes) {
         });
       }).map(cell => cell.id);
       stimulusMatches = mapMatches.filter(root => !active.has(root));
+      const sort = ui.stimulusSort;
+      const direction = $("#stimulus-direction");
+      direction.disabled = !sort;
+      direction.textContent = ui.stimulusDescending ? "Descending ↓" : "Ascending ↑";
+      if (sort) {
+        const cells = data().index;
+        const numeric = sort === "incoming" || sort === "outgoing";
+        stimulusMatches.sort((left, right) => {
+          const a = cells[left], b = cells[right];
+          let order;
+          if (numeric) order = a[sort] - b[sort];
+          else if (sort === "ei") order = stimulusPolarity(a).localeCompare(stimulusPolarity(b));
+          else order = stimulusCollator.compare(a[sort] ?? "", b[sort] ?? "");
+          return (ui.stimulusDescending ? -order : order) || left.localeCompare(right);
+        });
+      }
       selectedTargets.innerHTML =
         spec.stimulate
           .map((root) =>
@@ -1435,6 +1457,17 @@ function experimentCellPicker(spec, l23, branchProbes) {
         };
       }
     }
+    $("#stimulus-sort").onchange = (event) => {
+      ui.stimulusSort = event.target.value;
+      ui.stimulusDescending = ["incoming", "outgoing"].includes(ui.stimulusSort);
+      limit = 8;
+      showStimulusPicker();
+    };
+    $("#stimulus-direction").onclick = () => {
+      ui.stimulusDescending = !ui.stimulusDescending;
+      limit = 8;
+      showStimulusPicker();
+    };
     stimulusSearch.onkeydown = (event) => {
       if (event.key !== "Enter") return;
       event.preventDefault();
