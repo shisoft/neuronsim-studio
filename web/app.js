@@ -26,7 +26,7 @@ const state = {
   sweepDrafts: {},
   runList: [],
   view: "",
-  exploreMode: "network",
+  showSkeletons: false,
   showSynapses: { pre: true, post: true },
   search: "",
   kind: "",
@@ -274,10 +274,9 @@ function makeTransform(points) {
     span: Math.max(1, ...max.map((v, i) => v - min[i])),
   };
 }
-const viewMode = () =>
-  state.view === "replay" ? "network" : state.exploreMode;
 
 function centerMap() {
+  state.focusedTransform = null;
   state.panX = 0;
   state.panY = 0;
   state.zoom = 1;
@@ -312,7 +311,7 @@ function loadSkeletonLayer() {
   }
   const layer = skeletonLayer;
   const visible = () => state.showSkeletons && state.view === "explore" &&
-    viewMode() === "network" && data() === dataset && skeletonLayer === layer;
+    data() === dataset && skeletonLayer === layer;
   if (layer.loading || !visible()) return;
   async function load() {
     layer.loading = true;
@@ -331,11 +330,11 @@ function loadSkeletonLayer() {
   }
   load();
 }
-function drawSkeletonLayer(ctx, project, w, h, root) {
+function drawSkeletonLayer(ctx, project, w, h) {
   const layer = skeletonLayer;
   if (layer?.dataset === data()) {
     const raster = layer.canvas;
-    const key = [w, h, state.yaw, state.pitch, state.zoom, state.panX, state.panY].join(",");
+    const key = [w, h, ...transform.center, transform.span, state.yaw, state.pitch, state.zoom, state.panX, state.panY].join(",");
     if (layer.key !== key) {
       raster.width = Math.ceil(w);
       raster.height = Math.ceil(h);
@@ -360,17 +359,7 @@ function drawSkeletonLayer(ctx, project, w, h, root) {
     const status = $("#outline-count");
     if (status) status.textContent = `${fmt(layer.drawn)} / ${fmt(layer.ids.length)} outlines${layer.ids.length < data().cells.length ? " sampled" : ""}`;
   }
-  if (state.detail?.id !== root) return;
-  const points = state.detail.points.map(project);
-  ctx.beginPath();
-  state.detail.parents.forEach((parent, i) => {
-    if (parent < 0) return;
-    ctx.moveTo(...points[parent]);
-    ctx.lineTo(...points[i]);
-  });
-  ctx.strokeStyle = "#ffe39a";
-  ctx.lineWidth = 1.25;
-  ctx.stroke();
+
 }
 
 function pickSkeletonAt(x, y, canvas) {
@@ -423,63 +412,62 @@ function drawMorph() {
   const scale = ((Math.min(w, h) * 0.84) / transform.span) * state.zoom;
   const project = projectSomas(transform, w, h, state);
   renderedSomas = [];
-  if (viewMode() === "network") {
-    const selectedRoot = pendingSoma?.root ?? selected();
-    if (state.view === "explore" && state.showSkeletons) drawSkeletonLayer(ctx, project, w, h, selectedRoot);
-    const activeSomas = [];
-    for (const item of data().cells) {
-      const [x, y] = project(item.position);
-      renderedSomas.push([x, y, item.id]);
-      const idx = state.voltageIndex?.[item.id];
-      const voltage =
-        state.view === "replay" ? state.frame?.soma[idx] : undefined;
-      ctx.fillStyle =
-        state.view === "replay"
-          ? idx === undefined
-            ? somaColors.unrecorded
-            : voltageColor(voltage)
-          : somaColors[item.ei] || somaColors.unknown;
-      ctx.globalAlpha =
-        item.id === selectedRoot ||
-        (state.view === "replay" && idx !== undefined)
-          ? 1
-          : 0.76;
+  const selectedRoot = pendingSoma?.root ?? selected();
+  if (state.view === "explore" && state.showSkeletons) drawSkeletonLayer(ctx, project, w, h);
+  const activeSomas = [];
+  for (const item of data().cells) {
+    const [x, y] = project(item.position);
+    renderedSomas.push([x, y, item.id]);
+    const idx = state.voltageIndex?.[item.id];
+    const voltage =
+      state.view === "replay" ? state.frame?.soma[idx] : undefined;
+    ctx.fillStyle =
+      state.view === "replay"
+        ? idx === undefined
+          ? somaColors.unrecorded
+          : voltageColor(voltage)
+        : somaColors[item.ei] || somaColors.unknown;
+    ctx.globalAlpha =
+      item.id === selectedRoot ||
+      (state.view === "replay" && idx !== undefined)
+        ? 1
+        : 0.76;
+    ctx.beginPath();
+    ctx.arc(
+      x,
+      y,
+      item.id === selectedRoot ? 4 : voltage > -40 ? 3.5 : 2,
+      0,
+      7,
+    );
+    ctx.fill();
+    if (state.view === "replay" && state.frame?.recentSpikes.has(item.id))
+      activeSomas.push([x, y, voltage]);
+    if (item.id === selectedRoot) {
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(
-        x,
-        y,
-        item.id === selectedRoot ? 4 : voltage > -40 ? 3.5 : 2,
-        0,
-        7,
-      );
-      ctx.fill();
-      if (state.view === "replay" && state.frame?.recentSpikes.has(item.id))
-        activeSomas.push([x, y, voltage]);
-      if (item.id === selectedRoot) {
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(x, y, 7, 0, 7);
-        ctx.stroke();
-      }
+      ctx.arc(x, y, 7, 0, 7);
+      ctx.stroke();
     }
-    ctx.globalAlpha = 1;
-    for (const [x, y, voltage] of activeSomas) {
-      spikeRing(x, y, 5.5);
-      ctx.fillStyle = voltageColor(voltage);
-      ctx.beginPath();
-      ctx.arc(x, y, 3.5, 0, 7);
-      ctx.fill();
-    }
-  } else if (state.detail?.id === selected()) {
+  }
+  ctx.globalAlpha = 1;
+  for (const [x, y, voltage] of activeSomas) {
+    spikeRing(x, y, 5.5);
+    ctx.fillStyle = voltageColor(voltage);
+    ctx.beginPath();
+    ctx.arc(x, y, 3.5, 0, 7);
+    ctx.fill();
+  }
+  if (state.view === "explore" && state.showSkeletons && state.detail?.id === selectedRoot) {
     const cell = state.detail;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     const points = cell.points.map(project);
     for (const type of [2, 3, 4, 1]) {
       ctx.strokeStyle = colors[type];
-      ctx.globalAlpha = type === 2 ? 0.51 : 0.81;
-      ctx.lineWidth = type === 2 ? 0.71 : 1.03;
+      ctx.globalAlpha = .95;
+      ctx.lineWidth = type === 2 ? 1.15 : 1.5;
       ctx.beginPath();
       cell.parents.forEach((parent, i) => {
         if (parent >= 0 && cell.types[i] === type) {
@@ -551,9 +539,13 @@ async function pickSoma(root, time) {
   const previous = pendingSoma;
   clearSomaPick();
   if (previous?.root === root && time - previous.time <= somaDoubleClickMs) {
-    state.exploreMode = "cell";
+    state.showSkeletons = true;
     centerMap();
     await choose(root);
+    if (state.view === "explore" && state.detail?.id === root) {
+      state.focusedTransform = transform = makeTransform(state.detail.points);
+      drawMorph();
+    }
     return;
   }
   // Keep the canvas in place during the double-click window. Rendering the
@@ -604,11 +596,8 @@ function attachMorph() {
   capture.addEventListener("studio-dispose", () => resize.disconnect(), {
     once: true,
   });
-  transform = makeTransform(
-    viewMode() === "network"
-      ? data().cells.map((c) => c.position)
-      : state.detail?.points || [[0, 0, 0]],
-  );
+  transform = (state.view === "explore" && state.focusedTransform) ||
+    makeTransform(data().cells.map(c => c.position));
   let drag;
   capture.onpointerdown = (e) => {
     if (!e.isPrimary || e.button !== 0) return;
@@ -637,7 +626,7 @@ function attachMorph() {
     if (e.pointerId !== drag?.id) return;
     const wasClick = !drag.moved;
     drag = null;
-    if (viewMode() !== "network" || !wasClick) return;
+    if (!wasClick) return;
     const box = capture.getBoundingClientRect();
     let best = 9,
       root;
@@ -698,33 +687,32 @@ function viewLegend(replay) {
   const range = (label) =>
     `<span class="voltage-range">${label} −85 <i aria-hidden="true"></i> +30 mV</span>`;
   const spike = '<span class="legend-spike">Spike in last 1 ms</span>';
-  if (viewMode() === "network") {
-    const selectedSoma = '<span class="legend-selected">Selected soma</span>';
-    if (replay) {
-      const hasUnrecorded = data().cells.some(
-        (cell) => !Object.hasOwn(state.voltageIndex, cell.id),
-      );
-      return (
-        range("Soma voltage") +
-        spike +
-        (hasUnrecorded ? dot("Unrecorded", somaColors.unrecorded) : "") +
-        selectedSoma
-      );
-    }
-    const classes = new Set(data().cells.map((cell) => cell.ei || "unknown"));
+  const selectedSoma = '<span class="legend-selected">Selected soma</span>';
+  if (replay) {
+    const hasUnrecorded = data().cells.some(
+      (cell) => !Object.hasOwn(state.voltageIndex, cell.id),
+    );
     return (
-      [
-        ["E", "Excitatory"],
-        ["I", "Inhibitory"],
-        ["unknown", "E/I unknown"],
-      ]
-        .filter(([key]) => classes.has(key))
-        .map(([key, name]) => dot(name, somaColors[key]))
-        .join("") + selectedSoma + (state.showSkeletons ? dot("Selected skeleton", "#ffe39a") + '<span id="outline-count"></span>' : "")
+      range("Soma voltage") +
+      spike +
+      (hasUnrecorded ? dot("Unrecorded", somaColors.unrecorded) : "") +
+      selectedSoma
     );
   }
+  const classes = new Set(data().cells.map((cell) => cell.ei || "unknown"));
+  const somaLegend = (
+    [
+      ["E", "Excitatory"],
+      ["I", "Inhibitory"],
+      ["unknown", "E/I unknown"],
+    ]
+      .filter(([key]) => classes.has(key))
+      .map(([key, name]) => dot(name, somaColors[key]))
+      .join("")
+  );
+  if (!state.showSkeletons) return somaLegend + selectedSoma;
   return (
-    dot("Soma", colors[1]) +
+    somaLegend + '<span id="outline-count"></span>' + dot("Selected soma", colors[1]) +
     dot("Axon", colors[2]) +
     dot("Basal", colors[3]) +
     dot("Apical", colors[4]) +
@@ -742,19 +730,13 @@ function viewLegend(replay) {
             ),
           )
           .join("")
-      : dot("Synapse locations unavailable", "#8195ac"))
+      : dot(state.synapses ? "Synapse locations unavailable" : "Loading synapses…", "#8195ac"))
   );
 }
 function viz(replay = false, primary = "", inspector = "", playback = "", videoUrl = "") {
-  const style =
-    viewMode() === "network" ? "Soma map" : "Reconstructed skeleton";
+  const style = "Soma map";
   const primaryLabel = replay ? "Signals" : "Cells";
-  const selectionHint =
-    viewMode() !== "network"
-      ? ""
-      : replay
-        ? "Click to select · "
-        : "Click to select · Double-click for skeleton · ";
+  const selectionHint = replay ? "Click to select · " : "Click to select · Double-click to focus · ";
   const presentation = videoUrl ? state.replayPresentation ?? "split" : "";
   return `<section class="map-stage panel" ${presentation ? `data-replay-view="${presentation}"` : ""} aria-labelledby="map-title">
     <div class="viz">
@@ -771,8 +753,7 @@ function viz(replay = false, primary = "", inspector = "", playback = "", videoU
           ].map(([mode, label]) => button(label, `type="button" data-replay-presentation="${mode}" aria-pressed="${presentation === mode}"`, "small")).join("")}</div>` : ""}
           ${button(primaryLabel, 'id="map-primary-toggle" aria-controls="map-primary" aria-expanded="false"', "small")}
           ${button("Inspector", 'id="map-inspector-toggle" aria-controls="map-inspector" aria-expanded="false"', "small")}
-          ${!replay && viewMode() === "network" ? button(state.showSkeletons ? "✓ Cell skeletons" : "Cell skeletons", `type="button" id="map-skeletons" aria-pressed="${!!state.showSkeletons}"`, "small") : ""}
-          ${replay ? "" : button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")}
+          ${!replay ? button(state.showSkeletons ? "✓ Cell skeletons" : "Cell skeletons", `type="button" id="map-skeletons" aria-pressed="${!!state.showSkeletons}"`, "small") : ""}
           ${button("Reset view", 'id="reset"', "small")}
           ${document.fullscreenEnabled ? button("Full screen", 'id="map-fullscreen" aria-pressed="false"', "small") : ""}
         </div>
@@ -780,7 +761,7 @@ function viz(replay = false, primary = "", inspector = "", playback = "", videoU
       </div>
     </div>
     <div class="viz-footer map-footer">
-      <span id="map-gestures"><span class="mouse-map-hint">${selectionHint}Drag to pan · Shift-drag to rotate · Scroll to zoom</span><span class="touch-map-hint">${viewMode() === "network" ? "Tap to select · " : ""}Drag to pan or rotate</span></span>
+      <span id="map-gestures"><span class="mouse-map-hint">${selectionHint}Drag to pan · Shift-drag to rotate · Scroll to zoom</span><span class="touch-map-hint">Tap to select · Drag to pan or rotate</span></span>
       <div class="key" role="group" aria-label="View legend">${viewLegend(replay)}</div>
     </div>
     <div id="map-primary" class="map-overlay map-primary" hidden>${primary}</div>
@@ -797,17 +778,14 @@ function updateMapFullscreen() {
 }
 function hookViz() {
   attachMorph();
-  page.querySelectorAll("[data-synapse-side]").forEach((control) => {
-    control.onclick = () => {
-      const { synapseSide } = control.dataset;
-      state.showSynapses[synapseSide] = !state.showSynapses[synapseSide];
-      control.setAttribute(
-        "aria-pressed",
-        String(state.showSynapses[synapseSide]),
-      );
-      drawMorph();
-    };
-  });
+  $(".map-footer .key").onclick = (event) => {
+    const control = event.target.closest("[data-synapse-side]");
+    if (!control) return;
+    const side = control.dataset.synapseSide;
+    state.showSynapses[side] = !state.showSynapses[side];
+    control.setAttribute("aria-pressed", String(state.showSynapses[side]));
+    drawMorph();
+  };
   const wide = matchMedia("(min-width: 1051px)");
   const preferences = (state.mapPanels ||= {});
   const open = (preferences[state.view] ||= {});
@@ -881,21 +859,16 @@ function hookViz() {
       event.currentTarget.setAttribute("aria-pressed", String(state.showSkeletons));
       event.currentTarget.textContent = state.showSkeletons ? "✓ Cell skeletons" : "Cell skeletons";
       $(".map-footer .key").innerHTML = viewLegend(false);
-      if (state.showSkeletons) loadSkeletonLayer();
+      if (state.showSkeletons) loadExploreAnatomy();
       drawMorph();
     };
-    if (state.showSkeletons) loadSkeletonLayer();
+    if (state.showSkeletons) loadExploreAnatomy();
   }
-  if ($("#mode"))
-    $("#mode").onclick = () => {
-      state.exploreMode = viewMode() === "cell" ? "network" : "cell";
-      centerMap();
-      render();
-    };
   $("#reset").onclick = () => {
     state.yaw = -0.17;
     state.pitch = 0.12;
     centerMap();
+    transform = makeTransform(data().cells.map(c => c.position));
     drawMorph();
   };
 }
@@ -1033,15 +1006,30 @@ function updateTable() {
         })),
     );
 }
+async function loadExploreAnatomy() {
+  loadSkeletonLayer();
+  const detail = state.detail;
+  const token = epoch;
+  if (!detail) return;
+  try {
+    detail.synapseRequest ||= api(cellUrl(detail.id) + "/synapses");
+    const sites = await detail.synapseRequest;
+    if (token !== epoch || !state.showSkeletons) return;
+    state.synapses = sites;
+  } catch (error) {
+    delete detail.synapseRequest;
+    if (token !== epoch || !state.showSkeletons) return;
+    state.synapses = {available: false};
+    toast(error.message);
+  }
+  $(".map-footer .key").innerHTML = viewLegend(false);
+  drawMorph();
+}
 async function explore(token) {
-  const url = cellUrl(selected());
-  const [detail, synapses] = await Promise.all([
-    state.detail?.id === selected() ? state.detail : api(url),
-    viewMode() === "cell" ? api(url + "/synapses") : null,
-  ]);
+  const detail = state.detail?.id === selected() ? state.detail : await api(cellUrl(selected()));
   if (token !== epoch) return;
   state.detail = detail;
-  state.synapses = synapses;
+  state.synapses = null;
   page.innerHTML =
     header(
       "Explore",
