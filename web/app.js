@@ -979,7 +979,13 @@ function setStimulusTarget(spec, root, checked, single) {
   else spec.stimulate = spec.stimulate.filter((id) => id !== root);
 }
 
-function connectStimulusMap(spec, onPick) {
+function stimulusPolarity(cell) {
+  return { E: "Excitatory", I: "Inhibitory" }[cell.ei] || "Unknown";
+}
+function stimulusCounts(cell) {
+  return `Incoming ${fmt(cell.incoming)} · Outgoing ${fmt(cell.outgoing)}`;
+}
+function connectStimulusMap(spec, matchingIds, onPick) {
   const dialog = $("#stimulus-map-dialog");
   const canvas = $("#stimulus-map");
   const initial = { yaw: -0.17, pitch: 0.12, zoom: 1, panX: 0, panY: 0 };
@@ -1056,9 +1062,14 @@ function connectStimulusMap(spec, onPick) {
     camera.zoom = clamp(camera.zoom * factor, 0.35, 24);
     redraw();
   });
+  function updatePoints() {
+    points = matchingIds().map((root) => ({ cell: data().index[root] }));
+    $("#stimulus-map-hover").textContent = "";
+    if (dialog.open) draw();
+  }
   $("#open-stimulus-map").onclick = () => {
-    points = spec.simulate.map((root) => ({ cell: data().index[root] }));
-    geometry = makeTransform(points.map(({ cell }) => cell.position));
+    geometry = makeTransform(spec.simulate.map((root) => data().index[root].position));
+    updatePoints();
     camera = { ...initial };
     $("#stimulus-map-hover").textContent = "";
     dialog.showModal();
@@ -1089,7 +1100,7 @@ function connectStimulusMap(spec, onPick) {
     if (!drag) {
       const cell = nearest(event);
       $("#stimulus-map-hover").textContent = cell
-        ? [cell.id, cell.type].filter(Boolean).join(" · ")
+        ? [cell.id, cell.type, stimulusPolarity(cell), stimulusCounts(cell)].join(" · ")
         : "";
       return;
     }
@@ -1146,6 +1157,7 @@ function connectStimulusMap(spec, onPick) {
     },
     { passive: false },
   );
+  return updatePoints;
 }
 
 function replaceSimulationCells(spec, roots) {
@@ -1187,13 +1199,15 @@ function experimentCellPicker(spec, l23, branchProbes) {
         (!ui.polarity || (cell.ei || "unknown") === ui.polarity),
     );
   const needsApply = () => ui.mode === "group" && !ui.applied;
+  const stimulusFilters = (prefix) => `<div class="cell-filters">
+    <label>Search neurons<input id="${prefix}-search" type="search" placeholder="Root ID or polarity" value="${esc(ui.stimulusQuery || "")}"></label>
+    <label>Cell type<select id="${prefix}-type">${options([["", "All types"], ...types.map(t => [t, t])], ui.stimulusType || "")}</select></label>
+    <label>Polarity<select id="${prefix}-polarity">${options([["", "Any polarity"], ...polarity], ui.stimulusPolarity || "")}</select></label>
+  </div>`;
   const stimulusMarkup = `<div class="panel-body stimulus-picker">
     <p class="notice">${l23 ? "Choose one neuron included in the simulation." : "Choose one or more neurons included in the simulation."}</p>
     <div id="stimulus-targets" class="row stimulus-targets" role="group" aria-label="Selected stimulus neurons"></div>
-    <label>Find a stimulus neuron
-      <input id="stimulus-search" type="search" placeholder="Search root ID, type, or polarity"
-        aria-controls="stimulus-results" value="${esc(ui.stimulusQuery || "")}">
-    </label>
+    ${stimulusFilters("stimulus")}
     <div id="stimulus-results" class="stimulus-results" role="group" aria-label="Matching stimulus neurons"></div>
     <div class="cell-actions"><span id="stimulus-match-count" class="muted" aria-live="polite"></span>
       ${button("Show more", 'type="button" id="stimulus-more"', "small")}</div>
@@ -1202,6 +1216,7 @@ function experimentCellPicker(spec, l23, branchProbes) {
         ${button("Reset view", 'type="button" id="reset-stimulus-map"', "small")}
         ${button('Close <span aria-hidden="true">×</span>', 'type="button" id="close-stimulus-map"', "small primary")}
       </div></div>
+      ${stimulusFilters("stimulus-map")}
       <div class="viz stimulus-map-stage"><canvas id="stimulus-map" tabindex="0" aria-label="Soma map of included cells" aria-describedby="stimulus-map-help"></canvas>${mapCameraControls()}</div>
       <div class="viz-footer"><span id="stimulus-map-help"><span class="mouse-map-hint">${l23 ? "Click a soma to choose it" : "Click a soma to toggle it"} · Drag to pan · Shift-drag to rotate · Scroll to zoom</span><span class="touch-map-hint">${l23 ? "Tap a soma to choose it" : "Tap a soma to toggle it"} · Drag to pan or rotate</span></span>
         <span id="stimulus-map-count" role="status"></span></div>
@@ -1257,23 +1272,17 @@ function experimentCellPicker(spec, l23, branchProbes) {
         .filter(Boolean);
       stimulusSearch.disabled = pending || !spec.simulate.length;
       $("#open-stimulus-map").disabled = stimulusSearch.disabled;
-      stimulusMatches = [];
-      if (!stimulusSearch.disabled) {
-        stimulusMatches = !terms.length
-          ? spec.simulate
-          : spec.simulate.filter((root) => {
-              const cell = data().index[root];
-              const polarity =
-                cell.ei === "E"
-                  ? "excitatory"
-                  : cell.ei === "I"
-                    ? "inhibitory"
-                    : "";
-              const searchable =
-                `${root} ${cell.type} ${polarity}`.toLowerCase();
-              return terms.every((term) => searchable.includes(term));
-            });
-      }
+      $("#stimulus-type").disabled = $("#stimulus-polarity").disabled = stimulusSearch.disabled;
+      stimulusMatches = stimulusSearch.disabled ? [] : spec.simulate.filter((root) => {
+        const cell = data().index[root];
+        if (ui.stimulusType && cell.type !== ui.stimulusType) return false;
+        if (ui.stimulusPolarity && (cell.ei || "unknown") !== ui.stimulusPolarity) return false;
+        return terms.every(term => {
+          if (term === "e" || term === "i") return cell.ei === term.toUpperCase();
+          return root.includes(term) || cell.type?.toLowerCase().includes(term) ||
+            stimulusPolarity(cell).toLowerCase().includes(term);
+        });
+      });
       selectedTargets.innerHTML =
         spec.stimulate
           .map((root) =>
@@ -1290,14 +1299,8 @@ function experimentCellPicker(spec, l23, branchProbes) {
           .slice(0, limit)
           .map((root) => {
             const cell = data().index[root];
-            const polarity =
-              cell.ei === "E"
-                ? "Excitatory"
-                : cell.ei === "I"
-                  ? "Inhibitory"
-                  : "";
             return `<button type="button" class="stimulus-option" data-stimulus="${root}" aria-pressed="${active.has(root)}">
-          <span class="mono">${root}</span><small>${esc([cell.type, polarity].filter(Boolean).join(" · "))}</small>
+          <span class="mono">${root}</span><small>${esc([cell.type, stimulusPolarity(cell)].filter(Boolean).join(" · "))}<br>${stimulusCounts(cell)}</small>
           <span aria-hidden="true">${active.has(root) ? "✓" : "+"}</span></button>`;
           })
           .join("") ||
@@ -1418,11 +1421,18 @@ function experimentCellPicker(spec, l23, branchProbes) {
       ui.limit += 40;
       display();
     };
-    stimulusSearch.oninput = () => {
-      ui.stimulusQuery = stimulusSearch.value.trim();
-      limit = 8;
-      showStimulusPicker();
-    };
+    for (const [field, key] of [["search", "stimulusQuery"], ["type", "stimulusType"], ["polarity", "stimulusPolarity"]]) {
+      const controls = ["stimulus", "stimulus-map"].map(prefix => $(`#${prefix}-${field}`));
+      for (const control of controls) {
+        control[field === "search" ? "oninput" : "onchange"] = () => {
+          ui[key] = control.value;
+          for (const other of controls) if (other !== control) other.value = control.value;
+          limit = 8;
+          showStimulusPicker();
+          if ($("#stimulus-map-dialog").open) updateMap();
+        };
+      }
+    }
     stimulusSearch.onkeydown = (event) => {
       if (event.key !== "Enter") return;
       event.preventDefault();
@@ -1487,7 +1497,7 @@ function experimentCellPicker(spec, l23, branchProbes) {
       }
       refresh();
     };
-    connectStimulusMap(spec, (root) => {
+    const updateMap = connectStimulusMap(spec, () => stimulusMatches, (root) => {
       setStimulusTarget(spec, root, l23 || !spec.stimulate.includes(root), l23);
       display();
       refresh();
