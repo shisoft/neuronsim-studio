@@ -1209,13 +1209,14 @@ function experimentCellPicker(spec, l23, branchProbes) {
   const stimulusMarkup = `<div class="panel-body stimulus-picker">
     <p class="notice">Choose ${l23 ? "one stimulus neuron" : "stimulus neurons"} from this dataset. Picking a neuron also includes it in the simulation.</p>
     ${stimulusFilters("stimulus")}
-    <div class="row"><label>Sort by <select id="stimulus-sort">${options([
-      ["", "Dataset order"], ["id", "Root ID"], ["type", "Cell type"],
-      ["ei", "Polarity"], ["incoming", "Incoming count"], ["outgoing", "Outgoing count"],
-    ], ui.stimulusSort || "")}</select></label>
-      <button type="button" class="btn small" id="stimulus-direction"></button></div>
-    <div id="stimulus-results" class="stimulus-results" role="group" aria-label="Matching stimulus neurons"></div>
+    <div class="table-wrap cell-table-scroll" tabindex="0" aria-label="Stimulus candidates">
+      <table aria-label="Matching stimulus neurons"><thead id="stimulus-head"><tr>
+        ${[["id", "Root ID"], ["type", "Cell type"], ["ei", "Polarity"], ["incoming", "Incoming"], ["outgoing", "Outgoing"]]
+          .map(([key, label]) => `<th scope="col"><button type="button" class="cell-sort" data-stimulus-sort="${key}">${label}<span aria-hidden="true">↕</span></button></th>`).join("")}
+        <th scope="col">Select</th>
+      </tr></thead><tbody id="stimulus-results"></tbody></table></div>
     <div class="cell-actions"><span id="stimulus-match-count" class="muted" aria-live="polite"></span>
+      ${button("Reset sort", 'type="button" id="reset-stimulus-sort" hidden', "small")}
       ${button("Show more", 'type="button" id="stimulus-more"', "small")}</div>
     <div><strong>Selected stimulus neurons</strong><div id="stimulus-targets" class="row stimulus-targets" role="group" aria-label="Selected stimulus neurons"></div></div>
     <dialog id="stimulus-map-dialog" class="stimulus-map-dialog" aria-labelledby="stimulus-map-title">
@@ -1292,9 +1293,14 @@ function experimentCellPicker(spec, l23, branchProbes) {
       }).map(cell => cell.id);
       stimulusMatches = mapMatches.filter(root => !active.has(root));
       const sort = ui.stimulusSort;
-      const direction = $("#stimulus-direction");
-      direction.disabled = !sort;
-      direction.textContent = ui.stimulusDescending ? "Descending ↓" : "Ascending ↑";
+      $("#reset-stimulus-sort").hidden = !sort;
+      for (const control of $("#stimulus-head").querySelectorAll("[data-stimulus-sort]")) {
+        const heading = control.closest("th");
+        const active = control.dataset.stimulusSort === sort;
+        if (active) heading.setAttribute("aria-sort", ui.stimulusDescending ? "descending" : "ascending");
+        else heading.removeAttribute("aria-sort");
+        control.querySelector("span").textContent = active ? (ui.stimulusDescending ? "↓" : "↑") : "↕";
+      }
       if (sort) {
         const cells = data().index;
         const numeric = sort === "incoming" || sort === "outgoing";
@@ -1323,12 +1329,12 @@ function experimentCellPicker(spec, l23, branchProbes) {
           .slice(0, limit)
           .map((root) => {
             const cell = data().index[root];
-            return `<button type="button" class="stimulus-option" data-stimulus="${root}" aria-label="Add stimulus neuron ${root}">
-          <span class="mono">${root}</span><small>${esc([cell.type, stimulusPolarity(cell)].filter(Boolean).join(" · "))}<br>${stimulusCounts(cell)}</small>
-          <span aria-hidden="true">Add</span></button>`;
+            return `<tr><td class="mono">${root}</td><td>${esc(cell.type)}</td><td>${stimulusPolarity(cell)}</td>
+              <td>${fmt(cell.incoming)}</td><td>${fmt(cell.outgoing)}</td>
+              <td>${button("Add", `type="button" data-stimulus="${root}" aria-label="Add stimulus neuron ${root}"`, "small")}</td></tr>`;
           })
           .join("") ||
-        `<div class="notice">${pending ? "Apply the filtered group to choose a stimulus neuron." : mapMatches.length ? "All matching neurons are selected." : "No matching eligible neurons."}</div>`;
+        `<tr><td colspan="6" class="notice">${pending ? "Apply the filtered group to choose a stimulus neuron." : mapMatches.length ? "All matching neurons are selected." : "No matching eligible neurons."}</td></tr>`;
       $("#stimulus-match-count").textContent = stimulusMatches.length
         ? `${fmt(Math.min(limit, stimulusMatches.length))} of ${fmt(stimulusMatches.length)} matching cells`
         : "";
@@ -1457,14 +1463,17 @@ function experimentCellPicker(spec, l23, branchProbes) {
         };
       }
     }
-    $("#stimulus-sort").onchange = (event) => {
-      ui.stimulusSort = event.target.value;
-      ui.stimulusDescending = ["incoming", "outgoing"].includes(ui.stimulusSort);
+    $("#stimulus-head").onclick = (event) => {
+      const control = event.target.closest("[data-stimulus-sort]");
+      if (!control) return;
+      const key = control.dataset.stimulusSort;
+      ui.stimulusDescending = key === ui.stimulusSort ? !ui.stimulusDescending : ["incoming", "outgoing"].includes(key);
+      ui.stimulusSort = key;
       limit = 8;
       showStimulusPicker();
     };
-    $("#stimulus-direction").onclick = () => {
-      ui.stimulusDescending = !ui.stimulusDescending;
+    $("#reset-stimulus-sort").onclick = () => {
+      ui.stimulusSort = "";
       limit = 8;
       showStimulusPicker();
     };
