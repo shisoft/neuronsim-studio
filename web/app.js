@@ -373,6 +373,41 @@ function drawSkeletonLayer(ctx, project, w, h, root) {
   ctx.stroke();
 }
 
+function pickSkeletonAt(x, y, canvas) {
+  const layer = skeletonLayer;
+  if (layer?.dataset !== data()) return null;
+  const project = projectSomas(transform, canvas.clientWidth, canvas.clientHeight, state);
+  let best = 4 ** 2, root = null;
+  function check(id, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const length = dx * dx + dy * dy;
+    const t = length ? clamp(((x - a[0]) * dx + (y - a[1]) * dy) / length, 0, 1) : 0;
+    const distance = (x - a[0] - t * dx) ** 2 + (y - a[1] - t * dy) ** 2;
+    if (distance < best) {
+      root = id;
+      best = distance;
+    }
+  }
+  const detail = state.detail;
+  if (detail?.id === selected()) {
+    const points = detail.points.map(project);
+    detail.parents.forEach((parent, i) => {
+      if (parent >= 0) check(detail.id, points[parent], points[i]);
+    });
+  }
+  for (let i = 0; i < layer.drawn; i++) {
+    for (const path of layer.paths[i]) {
+      let previous = project(path[0]);
+      for (let j = 1; j < path.length; j++) {
+        const point = project(path[j]);
+        check(layer.ids[i], previous, point);
+        previous = point;
+      }
+    }
+  }
+  return root;
+}
+
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
   const size = canvasSize(viewCanvas);
@@ -616,6 +651,8 @@ function attachMorph() {
         root = id;
       }
     }
+    if (!root && state.view === "explore" && state.showSkeletons)
+      root = pickSkeletonAt(e.clientX - box.left, e.clientY - box.top, capture);
     if (root) await pickSoma(root, e.timeStamp);
     else {
       clearSomaPick();
@@ -734,7 +771,7 @@ function viz(replay = false, primary = "", inspector = "", playback = "", videoU
           ].map(([mode, label]) => button(label, `type="button" data-replay-presentation="${mode}" aria-pressed="${presentation === mode}"`, "small")).join("")}</div>` : ""}
           ${button(primaryLabel, 'id="map-primary-toggle" aria-controls="map-primary" aria-expanded="false"', "small")}
           ${button("Inspector", 'id="map-inspector-toggle" aria-controls="map-inspector" aria-expanded="false"', "small")}
-          ${!replay && viewMode() === "network" ? `<label class="viz-badge"><input type="checkbox" id="map-skeletons" ${state.showSkeletons ? "checked" : ""}> Cell skeletons</label>` : ""}
+          ${!replay && viewMode() === "network" ? button(state.showSkeletons ? "✓ Cell skeletons" : "Cell skeletons", `type="button" id="map-skeletons" aria-pressed="${!!state.showSkeletons}"`, "small") : ""}
           ${replay ? "" : button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")}
           ${button("Reset view", 'id="reset"', "small")}
           ${document.fullscreenEnabled ? button("Full screen", 'id="map-fullscreen" aria-pressed="false"', "small") : ""}
@@ -839,8 +876,10 @@ function hookViz() {
   }
   document.addEventListener("fullscreenchange", updateMapFullscreen);
   if ($("#map-skeletons")) {
-    $("#map-skeletons").onchange = (event) => {
-      state.showSkeletons = event.target.checked;
+    $("#map-skeletons").onclick = (event) => {
+      state.showSkeletons = !state.showSkeletons;
+      event.currentTarget.setAttribute("aria-pressed", String(state.showSkeletons));
+      event.currentTarget.textContent = state.showSkeletons ? "✓ Cell skeletons" : "Cell skeletons";
       $(".map-footer .key").innerHTML = viewLegend(false);
       if (state.showSkeletons) loadSkeletonLayer();
       drawMorph();
