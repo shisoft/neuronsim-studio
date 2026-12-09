@@ -176,6 +176,11 @@ def make_handler(settings):
                     data = datasets[route[2]]
                     if len(route) == 3:
                         return self.send_json(data.payload())
+                    if route[3:] == ["skeleton-outlines"]:
+                        roots = query.get("ids", "").split(",")
+                        if len(roots) > 32:
+                            raise ValueError("At most 32 skeleton outlines per request")
+                        return self.send_json([data.skeleton_outline(root) for root in roots])
                     if len(route) in (4, 5) and route[3] in data.cells:
                         if len(route) == 5 and route[4] == "swc":
                             return self.file(data.swc / f"{route[3]}.swc", True)

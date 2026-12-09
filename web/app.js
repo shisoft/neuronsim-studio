@@ -300,6 +300,79 @@ function projectSomas({ center, span }, w, h, camera) {
   };
 }
 
+// The background uses reduced paths; the selected cell uses its full SWC.
+let skeletonLayer;
+function loadSkeletonLayer() {
+  const dataset = data();
+  if (skeletonLayer?.dataset !== dataset) {
+    const count = Math.min(2048, dataset.cells.length);
+    const ids = Array.from({length: count}, (_, i) =>
+      dataset.cells[Math.floor(i * dataset.cells.length / count)].id);
+    skeletonLayer = {dataset, ids, paths: [], canvas: document.createElement("canvas")};
+  }
+  const layer = skeletonLayer;
+  const visible = () => state.showSkeletons && state.view === "explore" &&
+    viewMode() === "network" && data() === dataset && skeletonLayer === layer;
+  if (layer.loading || !visible()) return;
+  async function load() {
+    layer.loading = true;
+    try {
+      while (visible() && layer.paths.length < layer.ids.length) {
+        const ids = layer.ids.slice(layer.paths.length, layer.paths.length + 32);
+        const paths = await api(`/api/datasets/${dataset.id}/skeleton-outlines?ids=${encodeURIComponent(ids.join(","))}`);
+        layer.paths.push(...paths);
+        if (visible()) drawMorph();
+      }
+    } catch (error) {
+      if (visible()) toast("Could not load background skeletons: " + error.message);
+    } finally {
+      layer.loading = false;
+    }
+  }
+  load();
+}
+function drawSkeletonLayer(ctx, project, w, h, root) {
+  const layer = skeletonLayer;
+  if (layer?.dataset === data()) {
+    const raster = layer.canvas;
+    const key = [w, h, state.yaw, state.pitch, state.zoom, state.panX, state.panY].join(",");
+    if (layer.key !== key) {
+      raster.width = Math.ceil(w);
+      raster.height = Math.ceil(h);
+      layer.key = key;
+      layer.drawn = 0;
+    }
+    const background = raster.getContext("2d");
+    for (let i = layer.drawn; i < layer.paths.length; i++) {
+      background.beginPath();
+      for (const path of layer.paths[i]) {
+        background.moveTo(...project(path[0]));
+        for (let j = 1; j < path.length; j++) background.lineTo(...project(path[j]));
+      }
+      background.strokeStyle = "#7a96a6";
+      background.lineWidth = .7;
+      background.stroke();
+    }
+    layer.drawn = layer.paths.length;
+    ctx.globalAlpha = .22;
+    ctx.drawImage(raster, 0, 0);
+    ctx.globalAlpha = 1;
+    const status = $("#outline-count");
+    if (status) status.textContent = `${fmt(layer.drawn)} / ${fmt(layer.ids.length)} outlines${layer.ids.length < data().cells.length ? " sampled" : ""}`;
+  }
+  if (state.detail?.id !== root) return;
+  const points = state.detail.points.map(project);
+  ctx.beginPath();
+  state.detail.parents.forEach((parent, i) => {
+    if (parent < 0) return;
+    ctx.moveTo(...points[parent]);
+    ctx.lineTo(...points[i]);
+  });
+  ctx.strokeStyle = "#ffe39a";
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+}
+
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
   const size = canvasSize(viewCanvas);
@@ -317,6 +390,7 @@ function drawMorph() {
   renderedSomas = [];
   if (viewMode() === "network") {
     const selectedRoot = pendingSoma?.root ?? selected();
+    if (state.view === "explore" && state.showSkeletons) drawSkeletonLayer(ctx, project, w, h, selectedRoot);
     const activeSomas = [];
     for (const item of data().cells) {
       const [x, y] = project(item.position);
@@ -609,7 +683,7 @@ function viewLegend(replay) {
       ]
         .filter(([key]) => classes.has(key))
         .map(([key, name]) => dot(name, somaColors[key]))
-        .join("") + selectedSoma
+        .join("") + selectedSoma + (state.showSkeletons ? dot("Selected skeleton", "#ffe39a") + '<span id="outline-count"></span>' : "")
     );
   }
   return (
@@ -660,6 +734,7 @@ function viz(replay = false, primary = "", inspector = "", playback = "", videoU
           ].map(([mode, label]) => button(label, `type="button" data-replay-presentation="${mode}" aria-pressed="${presentation === mode}"`, "small")).join("")}</div>` : ""}
           ${button(primaryLabel, 'id="map-primary-toggle" aria-controls="map-primary" aria-expanded="false"', "small")}
           ${button("Inspector", 'id="map-inspector-toggle" aria-controls="map-inspector" aria-expanded="false"', "small")}
+          ${!replay && viewMode() === "network" ? `<label class="viz-badge"><input type="checkbox" id="map-skeletons" ${state.showSkeletons ? "checked" : ""}> Cell skeletons</label>` : ""}
           ${replay ? "" : button(viewMode() === "cell" ? "Soma map" : "Skeleton", 'id="mode"', "small")}
           ${button("Reset view", 'id="reset"', "small")}
           ${document.fullscreenEnabled ? button("Full screen", 'id="map-fullscreen" aria-pressed="false"', "small") : ""}
@@ -763,6 +838,15 @@ function hookViz() {
     );
   }
   document.addEventListener("fullscreenchange", updateMapFullscreen);
+  if ($("#map-skeletons")) {
+    $("#map-skeletons").onchange = (event) => {
+      state.showSkeletons = event.target.checked;
+      $(".map-footer .key").innerHTML = viewLegend(false);
+      if (state.showSkeletons) loadSkeletonLayer();
+      drawMorph();
+    };
+    if (state.showSkeletons) loadSkeletonLayer();
+  }
   if ($("#mode"))
     $("#mode").onclick = () => {
       state.exploreMode = viewMode() === "cell" ? "network" : "cell";

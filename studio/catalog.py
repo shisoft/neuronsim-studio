@@ -198,6 +198,44 @@ class Dataset:
                  for cell in self.cells.values()]
         return {"id": self.key, "name": self.name, "revision": self.revision, "kind": self.kind, "cells": items}
 
+    @lru_cache(maxsize=4096)
+    def skeleton_outline(self, root):
+        """Trace representative SWC paths for the zoomed-out population view."""
+        if root not in self.cells:
+            raise KeyError("Unknown cell")
+        path = self.swc / f"{root}.swc"
+        if not path.is_file():
+            return []
+        raw = np.loadtxt(path, usecols=(0, 2, 3, 4, 6), ndmin=2)
+        if len(raw) < 2:
+            return []
+        ids = raw[:, 0].astype(int)
+        parents = dict(zip(ids, raw[:, 4].astype(int)))
+        positions = raw[:, 1:4]
+        # Extremes along axes and diagonals preserve the arbor's spatial reach.
+        tips = set()
+        for direction in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1),
+                          (1, 1, -1), (1, -1, 1), (-1, 1, 1)):
+            projection = np.sum(positions * direction, axis=1)
+            tips.update((ids[projection.argmin()], ids[projection.argmax()]))
+        index = dict(zip(ids, range(len(ids))))
+        paths = []
+        for tip in sorted(tips):
+            chain = []
+            seen = set()
+            while tip in index and tip not in seen:
+                seen.add(tip)
+                chain.append(index[tip])
+                tip = parents[tip]
+            if len(chain) > 1:
+                points = positions[chain]
+                lengths = np.r_[0., np.linalg.norm(np.diff(points, axis=0), axis=1).cumsum()]
+                samples = np.linspace(0, lengths[-1], min(len(chain), 24))
+                keep = np.unique(np.searchsorted(lengths, samples))
+                if len(keep) > 1:
+                    paths.append(points[keep].round(2).tolist())
+        return paths
+
     def inspect(self, root):
         cell = self.cells[root]
         path = self.swc / f"{root}.swc"
