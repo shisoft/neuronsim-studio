@@ -69,7 +69,7 @@ const header = (title, caption, right = "") =>
   `<section class="page-head"><div><h1>${title}</h1><p>${esc(caption)}</p></div>${right}</section>`;
 const panel = (title, body, right = "") =>
   `<section class="panel"><div class="panel-title"><h2>${title}</h2>${right}</div>${body}</section>`;
-const colors = { 1: "#ffe6ae", 2: "#ff7569", 3: "#b9df63", 4: "#78cdff" };
+const colors = { 1: "#ffe6ae", 2: "#5789f5", 3: "#b9df63", 4: "#78cdff" };
 const synapseColors = { pre: "#ff75c5", post: "#ffaf58" };
 const somaColors = {
   E: "#66cfcf",
