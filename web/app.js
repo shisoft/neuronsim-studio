@@ -974,6 +974,7 @@ async function explore(token) {
 const cellPickers = new WeakMap();
 
 function setStimulusTarget(spec, root, checked, single) {
+  if (checked && !spec.simulate.includes(root)) spec.simulate.push(root);
   if (checked && single) spec.stimulate = [root];
   else if (checked) spec.stimulate = [...new Set([...spec.stimulate, root])];
   else spec.stimulate = spec.stimulate.filter((id) => id !== root);
@@ -1068,7 +1069,7 @@ function connectStimulusMap(spec, matchingIds, onPick) {
     if (dialog.open) draw();
   }
   $("#open-stimulus-map").onclick = () => {
-    geometry = makeTransform(spec.simulate.map((root) => data().index[root].position));
+    geometry = makeTransform(data().cells.filter(cell => cell.eligible).map(cell => cell.position));
     updatePoints();
     camera = { ...initial };
     $("#stimulus-map-hover").textContent = "";
@@ -1205,19 +1206,19 @@ function experimentCellPicker(spec, l23, branchProbes) {
     <label>Polarity<select id="${prefix}-polarity">${options([["", "Any polarity"], ...polarity], ui.stimulusPolarity || "")}</select></label>
   </div>`;
   const stimulusMarkup = `<div class="panel-body stimulus-picker">
-    <p class="notice">${l23 ? "Choose one neuron included in the simulation." : "Choose one or more neurons included in the simulation."}</p>
-    <div id="stimulus-targets" class="row stimulus-targets" role="group" aria-label="Selected stimulus neurons"></div>
+    <p class="notice">Choose ${l23 ? "one stimulus neuron" : "stimulus neurons"} from this dataset. Picking a neuron also includes it in the simulation.</p>
     ${stimulusFilters("stimulus")}
     <div id="stimulus-results" class="stimulus-results" role="group" aria-label="Matching stimulus neurons"></div>
     <div class="cell-actions"><span id="stimulus-match-count" class="muted" aria-live="polite"></span>
       ${button("Show more", 'type="button" id="stimulus-more"', "small")}</div>
+    <div><strong>Selected stimulus neurons</strong><div id="stimulus-targets" class="row stimulus-targets" role="group" aria-label="Selected stimulus neurons"></div></div>
     <dialog id="stimulus-map-dialog" class="stimulus-map-dialog" aria-labelledby="stimulus-map-title">
       <div class="panel-title"><h2 id="stimulus-map-title">Pick stimulus neurons</h2><div class="row">
         ${button("Reset view", 'type="button" id="reset-stimulus-map"', "small")}
         ${button('Close <span aria-hidden="true">×</span>', 'type="button" id="close-stimulus-map"', "small primary")}
       </div></div>
       ${stimulusFilters("stimulus-map")}
-      <div class="viz stimulus-map-stage"><canvas id="stimulus-map" tabindex="0" aria-label="Soma map of included cells" aria-describedby="stimulus-map-help"></canvas>${mapCameraControls()}</div>
+      <div class="viz stimulus-map-stage"><canvas id="stimulus-map" tabindex="0" aria-label="Soma map of eligible dataset cells" aria-describedby="stimulus-map-help"></canvas>${mapCameraControls()}</div>
       <div class="viz-footer"><span id="stimulus-map-help"><span class="mouse-map-hint">${l23 ? "Click a soma to choose it" : "Click a soma to toggle it"} · Drag to pan · Shift-drag to rotate · Scroll to zoom</span><span class="touch-map-hint">${l23 ? "Tap a soma to choose it" : "Tap a soma to toggle it"} · Drag to pan or rotate</span></span>
         <span id="stimulus-map-count" role="status"></span></div>
       <div class="viz-footer"><div class="key"><span style="--key:${somaColors.E}">Excitatory</span><span style="--key:${somaColors.I}">Inhibitory</span><span style="--key:${somaColors.unknown}">E/I unknown</span><span style="--key:#ffd38f">Selected</span></div>
@@ -1263,6 +1264,7 @@ function experimentCellPicker(spec, l23, branchProbes) {
     const selectedTargets = $("#stimulus-targets");
     let limit = 8;
     let stimulusMatches = [];
+    let mapMatches = [];
     function showStimulusPicker() {
       const pending = needsApply();
       const active = new Set(spec.stimulate);
@@ -1270,19 +1272,19 @@ function experimentCellPicker(spec, l23, branchProbes) {
         .toLowerCase()
         .split(/\s+/)
         .filter(Boolean);
-      stimulusSearch.disabled = pending || !spec.simulate.length;
+      stimulusSearch.disabled = pending || !eligible.length;
       $("#open-stimulus-map").disabled = stimulusSearch.disabled;
       $("#stimulus-type").disabled = $("#stimulus-polarity").disabled = stimulusSearch.disabled;
-      stimulusMatches = stimulusSearch.disabled ? [] : spec.simulate.filter((root) => {
-        const cell = data().index[root];
+      mapMatches = stimulusSearch.disabled ? [] : eligible.filter((cell) => {
         if (ui.stimulusType && cell.type !== ui.stimulusType) return false;
         if (ui.stimulusPolarity && (cell.ei || "unknown") !== ui.stimulusPolarity) return false;
         return terms.every(term => {
           if (term === "e" || term === "i") return cell.ei === term.toUpperCase();
-          return root.includes(term) || cell.type?.toLowerCase().includes(term) ||
+          return cell.id.includes(term) || cell.type?.toLowerCase().includes(term) ||
             stimulusPolarity(cell).toLowerCase().includes(term);
         });
-      });
+      }).map(cell => cell.id);
+      stimulusMatches = mapMatches.filter(root => !active.has(root));
       selectedTargets.innerHTML =
         spec.stimulate
           .map((root) =>
@@ -1299,12 +1301,12 @@ function experimentCellPicker(spec, l23, branchProbes) {
           .slice(0, limit)
           .map((root) => {
             const cell = data().index[root];
-            return `<button type="button" class="stimulus-option" data-stimulus="${root}" aria-pressed="${active.has(root)}">
+            return `<button type="button" class="stimulus-option" data-stimulus="${root}" aria-label="Add stimulus neuron ${root}">
           <span class="mono">${root}</span><small>${esc([cell.type, stimulusPolarity(cell)].filter(Boolean).join(" · "))}<br>${stimulusCounts(cell)}</small>
-          <span aria-hidden="true">${active.has(root) ? "✓" : "+"}</span></button>`;
+          <span aria-hidden="true">Add</span></button>`;
           })
           .join("") ||
-        `<div class="notice">${pending ? "Apply the filtered group to choose a stimulus neuron." : spec.simulate.length ? "No matching simulated cells." : "Include cells in the simulation to choose a stimulus neuron."}</div>`;
+        `<div class="notice">${pending ? "Apply the filtered group to choose a stimulus neuron." : mapMatches.length ? "All matching neurons are selected." : "No matching eligible neurons."}</div>`;
       $("#stimulus-match-count").textContent = stimulusMatches.length
         ? `${fmt(Math.min(limit, stimulusMatches.length))} of ${fmt(stimulusMatches.length)} matching cells`
         : "";
@@ -1452,13 +1454,14 @@ function experimentCellPicker(spec, l23, branchProbes) {
       setStimulusTarget(
         spec,
         root,
-        control.getAttribute("aria-pressed") !== "true",
+        true,
         l23,
       );
       display();
       stimulusResults
         .querySelector(`[data-stimulus="${root}"]`)
         ?.focus({ preventScroll: true });
+      if (!stimulusResults.contains(document.activeElement)) stimulusSearch.focus({ preventScroll: true });
       refresh();
     };
     selectedTargets.onclick = (event) => {
@@ -1497,7 +1500,7 @@ function experimentCellPicker(spec, l23, branchProbes) {
       }
       refresh();
     };
-    const updateMap = connectStimulusMap(spec, () => stimulusMatches, (root) => {
+    const updateMap = connectStimulusMap(spec, () => mapMatches, (root) => {
       setStimulusTarget(spec, root, l23 || !spec.stimulate.includes(root), l23);
       display();
       refresh();
