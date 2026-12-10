@@ -19,6 +19,10 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
 
 The first deployment target is Genoa, followed by one cloud HPC node. A Python backend submits jobs to Slurm and serves recorded results to a browser client with a rotatable canvas-based morphology viewer. Each run records its dataset revision, exact cell IDs, model and mechanism versions, stimulus, solver settings, and recording coverage. Reference recipes and their recordings are available in the browser alongside new experiments.
 
+## Deployment
+
+Follow the [AWS deployment guide](docs/AWS.md) to provision a ParallelCluster executor, connect shared storage, publish Studio, and verify worker scale-down.
+
 ## Slurm tools
 
 - [Genoa installer](tools/slurm/setup-genoa.sh) configures the single-node partition.
