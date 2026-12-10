@@ -1,28 +1,18 @@
 """Run a resolved Studio experiment using the installed NeuronSim engine."""
 import argparse
 from dataclasses import replace
-import csv
 import importlib.util
 import json
 import os
-import shutil
 from pathlib import Path
 import sys
 
 if __package__:
     from .model_parameters import apply_overrides, validate_overrides
-    from .provenance import runtime_versions, sha256
+    from .provenance import runtime_versions
 else:
     from model_parameters import apply_overrides, validate_overrides
-    from provenance import runtime_versions, sha256
-
-
-def subset_csv(source, target, include):
-    with source.open(newline="") as stream, target.open("w", newline="") as out:
-        reader = csv.DictReader(stream)
-        writer = csv.DictWriter(out, fieldnames=reader.fieldnames)
-        writer.writeheader()
-        writer.writerows(row for row in reader if include(row))
+    from provenance import runtime_versions
 
 
 def allocate_compartments(sections, target):
@@ -63,35 +53,30 @@ def write_model_summary(output, manifest, overrides, compartments=None):
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")
 
 
-def run(manifest, output, threads):
+def run(manifest, output, threads, sweep_parent=None):
     print("Studio stage: preparing", flush=True)
     output.mkdir(parents=True, exist_ok=True)
     os.environ.update(NEURON_MODULE_OPTIONS="-nogui", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
     if __package__:
-        from . import hh_morphology
+        from . import hh_morphology, worker_io
         from .point_models import POINT_MODELS, run as run_point_model
     else:
-        import hh_morphology
+        import hh_morphology, worker_io
         from point_models import POINT_MODELS, run as run_point_model
     engine = Path(manifest["engine"])
     sys.path[:0] = [str(engine), str(engine / "tools")]
     spec = manifest["experiment"]
     roots = set(spec["simulate"])
     source = Path(manifest["data"])
-    inputs = ((source, manifest["input_sha256"]), (Path("/"), manifest.get("model_sha256", {})),
-              (Path("/"), manifest.get("code_sha256", {})))
     versions = output / ".runtime.json.tmp"
     versions.write_text(json.dumps(runtime_versions(), indent=2) + "\n")
     versions.rename(output / "runtime.json")
-    for folder, hashes in inputs:
-        for name, expected in hashes.items():
-            if sha256(folder / name) != expected:
-                raise RuntimeError(f"Experiment input changed after submission ({name})")
+    worker_io.native.prepare_inputs(json.dumps(manifest), output, sweep_parent)
     runtime = manifest.get("model_runtime", spec["model"])
     overrides = validate_overrides(manifest.get("model_overrides", {}), runtime)
     compartment_target = spec.get("compartments_per_cell")
     if runtime in POINT_MODELS:
-        run_point_model(runtime, manifest, output, threads, overrides)
+        run_point_model(runtime, manifest, output, threads, overrides, worker_io)
         write_model_summary(output, manifest, overrides)
         return
 
@@ -145,13 +130,6 @@ def run(manifest, output, threads):
 
         run_l23.ROOT = engine
         inputs = output / "_inputs"
-        morphology = inputs / "SWC_L23"
-        morphology.mkdir(parents=True)
-        swc, contacts = ("swc", "contacts.csv") if kind == "cortical-archive" else ("SWC_L23", "L23_all.csv")
-        (inputs / "L23_all.csv").symlink_to(source / contacts)
-        for root in roots:
-            (morphology / f"{root}.swc").symlink_to(source / swc / f"{root}.swc")
-
         def choose(valid, _contacts, _limit):
             if valid != roots:
                 raise RuntimeError("Resolved archive selection contains unusable cells")
@@ -165,22 +143,23 @@ def run(manifest, output, threads):
                     "--duration", str(spec["duration"]), "--amplitude", str(spec["amplitude"]),
                     "--synaptic-weight", str(spec["weight"]), "--max-cells", "0"]
         if kind == "cortical-archive":
-            sys.argv.extend(("--cell-classes", str(source / "cells.csv")))
-        run_l23.main()
+            sys.argv.extend(("--cell-classes", str(inputs / "cells.csv")))
+        prepared = json.loads((inputs / "selection.json").read_text())
+        archive = kind == "cortical-archive"
+        original = manifest["input_sha256"]
+        hashes = {"L23_all.csv": original["contacts.csv" if archive else "L23_all.csv"]}
+        if archive:
+            hashes["cells.csv"] = original["cells.csv"]
+        for root in roots:
+            hashes[f"SWC_L23/{root}.swc"] = original[f"{'swc' if archive else 'SWC_L23'}/{root}.swc"]
+        prepared["source_hashes"] = hashes
+        run_l23.main(worker_io=worker_io, prepared=prepared)
     else:
         from neuronsim.cli import parse_args
 
         inputs = output / "_inputs"
-        inputs.mkdir()
-        data = source / "column"
-        subset_csv(data / "nodes.csv", inputs / "nodes.csv", lambda r: r["root_id"] in roots)
-        subset_csv(data / "edges.csv", inputs / "edges.csv",
-                   lambda r: r["pre_pt_root_id"] in roots and r["post_pt_root_id"] in roots)
-        shutil.copyfile(data / "summary.json", inputs / "summary.json")
         stimulus = inputs / "stimulus.json"
-        stimulus.write_text(json.dumps({"stimulus": {"cells": spec["stimulate"]}}))
         branch = inputs / "branch_roots.json"
-        branch.write_text(json.dumps(spec["branches"]))
         settings = replace(preset, contact_conductance_us=spec["weight"])
         network.PARAMETERS = simulation.PARAMETERS = settings
         if spec.get("propagation_video"):
@@ -204,7 +183,7 @@ def run(manifest, output, threads):
             return build(*args, **kwargs)
 
         simulation.build_cells = build_cells
-        simulation.run(args)
+        simulation.run(args, recorders=worker_io.recording_types())
     print("Studio stage: saving", flush=True)
     if custom:
         custom.annotate(output)
@@ -220,4 +199,5 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--threads", type=int, required=True)
     options = parser.parse_args()
-    run(json.loads(options.manifest.read_text()), options.output.resolve(), options.threads)
+    run(json.loads(options.manifest.read_text()), options.output.resolve(), options.threads,
+        options.manifest.resolve().parent.parent)

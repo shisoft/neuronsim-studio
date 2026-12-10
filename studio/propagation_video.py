@@ -5,12 +5,15 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-import numpy as np
+
+if __package__:
+    from .worker_io import native
+else:
+    from worker_io import native
 
 
 class VoltageCapture:
@@ -38,24 +41,9 @@ class VoltageCapture:
             raise RuntimeError(f"Propagation video needs {required / 2**30:.1f} GiB of scratch space")
         self.pointers = self.h.PtrVector(self.count)
         self.buffer = self.h.Vector(self.count)
-        index = 0
-        with (self.work / "sections.bin").open("wb") as geometry:
-            for cell_index, root in enumerate(self.roots, 1):
-                for name, section in self.cells.section_names[root].items():
-                    for position, segment in enumerate(section):
-                        self.pointers.pset(index + position, segment._ref_v)
-                    if name == "soma_0":
-                        self.soma_rows[root] = index + section.nseg // 2
-                    geometry.write(struct.pack("<II", section.nseg, section.n3d()))
-                    points = [(section.arc3d(i), section.x3d(i), section.y3d(i), section.z3d(i))
-                              for i in range(section.n3d())]
-                    geometry.write(np.asarray(points, dtype="<f8").tobytes())
-                    index += section.nseg
-                if cell_index % 250 == 0:
-                    print(f"Prepared video geometry for {cell_index:,}/{len(self.roots):,} skeletons", flush=True)
-        if index != self.count or self.soma_rows.keys() != set(self.roots):
-            raise RuntimeError("The propagation recorder did not cover the simulated network")
-        self.samples = (self.work / "voltage.f32").open("wb")
+        self.soma_rows = native.bind_sections(self.work / "sections.bin", self.roots,
+                                              self.cells.section_names, self.pointers, self.count)
+        self.samples = native.CaptureStream(self.work / "voltage.f32", self.count, len(self.times))
 
     def psolve(self, stop):
         if self.samples is None:
@@ -69,7 +57,7 @@ class VoltageCapture:
             if abs(float(self.h.t) - time_ms) > 1e-7:
                 raise RuntimeError("Propagation voltage could not be sampled at the requested time")
             self.pointers.gather(self.buffer)
-            self.samples.write(self.buffer.as_numpy().astype("<f4"))
+            self.samples.append(self.buffer.as_numpy())
             self.captured += 1
         if stop > float(self.h.t) + 1e-8:
             self.pc.psolve(stop)
@@ -99,11 +87,11 @@ def install(simulation, output, settings):
                 try:
                     run(h, capture, protocol, folder, shared, column, cells, contacts,
                         partition, clamps, recording, branches, first)
+                    if capture.samples is None:
+                        raise RuntimeError("Missing propagation recording")
+                    capture.samples.finish()
                 finally:
-                    if capture.samples is not None:
-                        capture.samples.close()
-                if capture.captured != len(capture.times):
-                    raise RuntimeError("The propagation recording is incomplete")
+                    capture.samples = None
                 somas = {root: {"compartment": capture.soma_rows[root],
                                 "position": [float(column.lookup[root][axis]) for axis in ("x_um", "y_um", "z_um")]}
                          for root in capture.roots}

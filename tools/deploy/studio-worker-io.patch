@@ -1,0 +1,85 @@
+--- a/tools/run_l23.py
++++ b/tools/run_l23.py
+@@ -36,7 +36,7 @@
+     return [seed] + sorted(chosen - {seed})
+
+
+-def main():
++def main(worker_io=None, prepared=None):
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
+     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/l23_pilot')
+@@ -202,7 +202,8 @@
+         for section in cell.sections:
+             thread_segments[int(h.l23_thread_id(sec=section))] += section.nseg
+     times = np.asarray(t)[::4].copy()
+-    voltages = np.asarray([np.asarray(soma[name])[::4] for name in selected])
++    voltages = (worker_io.sampled_vectors([soma[name] for name in selected], 4) if worker_io else
++                np.asarray([np.asarray(soma[name])[::4] for name in selected]))
+     if not np.isfinite(voltages).all() or not np.isfinite(times).all():
+         raise RuntimeError('Simulation returned non-finite recordings')
+     if abs(float(h.t) - args.duration) > max(1e-7, args.duration * 1e-10):
+@@ -211,11 +212,14 @@
+         raise RuntimeError('Actual native partition differs from planned loads')
+     if not all(np.isfinite(segment.v) for cell in cells.values() for segment in cell.segments):
+         raise RuntimeError('Non-finite final compartment voltage')
+-    np.savez_compressed(args.output / 'recordings.npz', time_ms=times, soma_mv=voltages, cell_ids=np.asarray(selected))
+-    with (args.output / 'soma_voltage.csv').open('w', newline='') as stream:
+-        writer = csv.writer(stream)
+-        writer.writerow(['time_ms'] + selected)
+-        writer.writerows(zip(times, *voltages))
++    if worker_io:
++        worker_io.save_archive(args.output, selected, times, voltages)
++    else:
++        np.savez_compressed(args.output / 'recordings.npz', time_ms=times, soma_mv=voltages, cell_ids=np.asarray(selected))
++        with (args.output / 'soma_voltage.csv').open('w', newline='') as stream:
++            writer = csv.writer(stream)
++            writer.writerow(['time_ms'] + selected)
++            writer.writerows(zip(times, *voltages))
+     if mappings:
+         with (args.output / 'synapse_locations.csv').open('w', newline='') as stream:
+             writer = csv.DictWriter(stream, fieldnames=list(mappings[0]))
+@@ -228,13 +232,13 @@
+     summary = {
+         'scope': 'Active-channel demonstration on downloaded SWC geometry, with original contact coordinates; not a calibrated reconstruction of the missing custom model',
+         'layer': 'L23', 'available_morphologies': len(files), 'valid_morphologies': len(valid), 'excluded_invalid_morphologies': skipped,
+-        'all_table_contacts': len(all_contacts), 'contacts_between_supplied_l23_cells': len(within_layer), 'contacts_between_valid_l23_cells': len(valid_contacts),
++        'all_table_contacts': prepared['all_table_contacts'] if prepared else len(all_contacts), 'contacts_between_supplied_l23_cells': len(within_layer), 'contacts_between_valid_l23_cells': len(valid_contacts),
+         'simulated_cells': len(cells), 'selected_cell_ids': selected, 'simulated_contacts': len(connections),
+         'directed_pairs': len({(r['pre_pt_root_id'], r['post_pt_root_id']) for r in contacts}),
+         'sections': sum(len(c.sections) for c in cells.values()), 'segments': sum(len(c.segments) for c in cells.values()),
+         'biophysics_profile': 'ModelDB 241165 / ' + profile_name, 'profile_source': profile_url,
+         'original_wrapper_discretization': args.original_family,
+-        'source_hashes': {str(path.relative_to(args.data)): hashlib.sha256(path.read_bytes()).hexdigest() for path in [connectivity, *[valid[root] for root in selected]]},
++        'source_hashes': prepared['source_hashes'] if prepared else {str(path.relative_to(args.data)): hashlib.sha256(path.read_bytes()).hexdigest() for path in [connectivity, *[valid[root] for root in selected]]},
+         'recording_method': 'Owning-thread point-process anchors, fixed-step native vectors, downsampled by four to 0.1 ms',
+         'temperature_c': 34, 'dt_ms': .025, 'record_dt_ms': .1, 'duration_ms': args.duration, 'actual_final_time_ms': float(h.t), 'threads': int(pc.nthread()),
+         'hostname': platform.node(), 'neuron_version': neuron.__version__, 'segments_per_thread': thread_segments,
+@@ -251,7 +255,8 @@
+         summary.pop('layer')
+         for suffix in ('supplied', 'valid'):
+             summary[f'contacts_between_{suffix}_archive_cells'] = summary.pop(f'contacts_between_{suffix}_l23_cells')
+-        summary['source_hashes']['cells.csv'] = hashlib.sha256(args.cell_classes.read_bytes()).hexdigest()
++        if not prepared:
++            summary['source_hashes']['cells.csv'] = hashlib.sha256(args.cell_classes.read_bytes()).hexdigest()
+         summary['synapse_parameters'].update(inhibitory_reversal_mv=-80., polarity_source='Presynaptic archive E/I class')
+         summary['synapses_by_source_class'] = dict(Counter(
+             'I' if row['pre_pt_root_id'] in inhibitory_roots else 'E' for row in contacts))
+--- a/neuronsim/simulation.py
++++ b/neuronsim/simulation.py
+@@ -156,11 +156,14 @@
+         )}, indent=2), flush=True)
+
+
+-def run(args):
++def run(args, recorders=None):
+     """The complete execution order, kept visible for the code walkthrough."""
+     import neuron
+     from neuron import h
+     from .recording import BranchRecording, PopulationRecording, write_cell_assignments
++
++    if recorders is not None:
++        PopulationRecording, BranchRecording = recorders
+
+     started = time.perf_counter()
+     source, profile = load_published_model(h, neuron)

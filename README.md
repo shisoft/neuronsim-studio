@@ -39,6 +39,18 @@ cargo build --release --locked --target-dir target
 ./target/release/neuronsim-studio --port 8767
 ```
 
+The build also produces `target/release/libneuronsim_worker.so` for Linux workers with CPython 3.11 or later. Studio calls this Rust library once to verify the manifest and prepare its dataset selection. Sweep variants share immutable selected tables and keep their own stimulus and probe settings. NEURON continues to own model execution and voltage pointers. Rust samples the exposed buffers and writes the NPZ recordings.
+
+Apply the [Studio I/O hooks](tools/deploy/studio-worker-io.patch) to a compatible sibling engine checkout before starting jobs. From the Studio checkout:
+
+```bash
+patch_file="$PWD/tools/deploy/studio-worker-io.patch"
+if ! git -C ../NeuronSim apply --reverse --check "$patch_file" 2>/dev/null; then
+    git -C ../NeuronSim apply --check "$patch_file" && git -C ../NeuronSim apply "$patch_file"
+fi
+../NeuronSim/.venv/bin/python tests/worker_contract.py
+```
+
 Run `python3 tests/server_contract.py target/release/neuronsim-studio` to exercise the HTTP API with a temporary dataset, saved recordings and simulated Slurm commands.
 
 Open `http://127.0.0.1:8767`. With the original local checkout layout, Studio discovers the two datasets and four saved references automatically. Local jobs run one at a time. To use Slurm or change file paths, set `NEURONSIM_STUDIO_CONFIG` to a JSON configuration file based on [the example](docs/studio.example.json). Start the server on the Slurm node and reach it through an SSH loopback tunnel.

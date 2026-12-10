@@ -95,7 +95,11 @@ From the Studio checkout, build and install the Rust executable with a current s
 cd /srv/neuronsim/code/NeuronSim-Studio
 cargo build --release --locked --target-dir /tmp/neuronsim-build
 sudo install -m 0755 /tmp/neuronsim-build/release/neuronsim-studio /usr/local/bin/neuronsim-studio
+mkdir -p target/release
+install -m 0755 /tmp/neuronsim-build/release/{libneuronsim_worker.so,neuronsim-video} target/release/
 ```
+
+Apply the [engine worker I/O hooks](../README.md#run-the-studio) in the shared engine checkout. Use CPython 3.11 or later on the worker.
 
 Save the following as `/etc/systemd/system/neuronsim-studio.service` on the head. Replace `studioops` if you chose a different operating account.
 

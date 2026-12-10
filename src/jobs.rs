@@ -559,9 +559,23 @@ impl App {
         };
         let (_, mut models, libs) = self.files(runtime)?;
         models.extend(libs);
-        let mut code = ["engine.py", "provenance.py", "model_parameters.py"]
-            .map(|x| self.root.join("studio").join(x))
-            .to_vec();
+        let mut code = [
+            "engine.py",
+            "provenance.py",
+            "model_parameters.py",
+            "worker_io.py",
+        ]
+        .map(|x| self.root.join("studio").join(x))
+        .to_vec();
+        code.extend(
+            [
+                "Cargo.lock",
+                "worker/Cargo.toml",
+                "worker/src/lib.rs",
+                "worker/src/prepare.rs",
+            ]
+            .map(|name| self.root.join(name)),
+        );
         if v["propagation_video"] == true {
             code.extend(
                 [
@@ -570,7 +584,6 @@ impl App {
                     "src/video/scene.rs",
                     "src/video/legend.rs",
                     "src/npz.rs",
-                    "Cargo.lock",
                 ]
                 .map(|x| self.root.join(x)),
             )
