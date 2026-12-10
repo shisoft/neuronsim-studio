@@ -573,6 +573,7 @@ impl App {
                 "worker/Cargo.toml",
                 "worker/src/lib.rs",
                 "worker/src/prepare.rs",
+                "worker/src/probe_geometry.rs",
             ]
             .map(|name| self.root.join(name)),
         );

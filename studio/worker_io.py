@@ -1,5 +1,6 @@
 """Pass the engine's native buffers to the shared Studio Rust worker."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def save_npz(path, **arrays):
 
 
 def recording_types():
-    from neuronsim.recording import PopulationRecording, BranchRecording
+    from neuronsim.recording import PopulationRecording
 
     class Population(PopulationRecording):
         def read(self, dt_ms, stride):
@@ -50,7 +51,30 @@ def recording_types():
             save_npz(destination / "recordings.npz", time_ms=times, soma_mv=voltages,
                      root_ids=np.asarray(self.ordered), spike_times_ms=event_times, spike_root_ids=roots)
 
-    class Branch(BranchRecording):
+    class Branch:
+        def __init__(self, cells, roots, section_names, output):
+            from neuron import h
+
+            self.owners = []
+            self.vectors = []
+            self._geometry_path = output
+            sections = []
+            for root in roots:
+                owner = h.IClamp(cells[root].soma[0](0.5))
+                owner.amp = owner.dur = 0.0
+                self.owners.append(owner)
+                for name, section in section_names[root].items():
+                    centers = []
+                    for segment in section:
+                        self.vectors.append(h.Vector().record(owner, segment._ref_v))
+                        centers.append(segment.x)
+                    sections.append((root, name, section, centers))
+            native.write_probe_geometry(output, roots, sections)
+
+        @property
+        def geometry(self):
+            return json.loads(self._geometry_path.read_text())
+
         def save(self, destination, times, stride=4):
             native.save_branches(destination / "branch_recordings.npz", times,
                                  [v.as_numpy() for v in self.vectors], stride)

@@ -1,5 +1,7 @@
 mod prepare;
+mod probe_geometry;
 use anyhow::{ensure, Context, Result};
+use probe_geometry::write_probe_geometry;
 use pyo3::{buffer::PyBuffer, prelude::*};
 use std::{
     fs::File,
@@ -344,6 +346,7 @@ fn neuronsim_worker(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_wiring, m)?)?;
     m.add_function(wrap_pyfunction!(sorted_events, m)?)?;
     m.add_function(wrap_pyfunction!(bind_sections, m)?)?;
+    m.add_function(wrap_pyfunction!(write_probe_geometry, m)?)?;
     m.add_class::<CaptureStream>()?;
     Ok(())
 }
