@@ -130,3 +130,19 @@ ssh -N -L 8768:127.0.0.1:8770 Shisoft-Genoa
 New browser experiments default to the host configuration’s `max_threads` and allow smaller counts. On Genoa the cap is 96, one usable hardware thread per physical core, with `physical_cores_only` enabled. Slurm allocates CPUs according to that setting and the batch step binds to hardware threads. Each job gets the chosen name, or an automatic name listing changes from the dataset’s default protocol, model, thread count, and selection counts. Automatically named jobs recalculate their label when duplicated. The scheduler name includes a unique attempt suffix while Studio displays the full label.
 
 For **Generate propagation video**, workers need `g++`, Pillow, and an FFmpeg build with `libx264`. Studio uses system FFmpeg when available. A shared engine environment can instead install `imageio-ffmpeg==0.6.0` for its packaged encoder. Video jobs stream compartment samples into the run workspace, remove rendering scratch files, and publish the MP4 with the usual recordings. The sampler uses the 0.1 ms recording grid and caps long videos at 1,201 frames.
+
+### Publish updates to the running Studio
+
+Run [the release script](../tools/deploy/release.sh) from a clone containing both Git revisions. It updates existing files on the storage head's shared workspace. The base revision must match the live contents of every listed file. The target revision supplies the replacement bytes. Commit changes before publishing.
+
+```bash
+aws sso login --profile neuronsim
+tools/deploy/release.sh check HEAD~1 HEAD web/app.js
+tools/deploy/release.sh publish HEAD~1 HEAD web/app.js
+```
+
+For a backend release, list all changed application files in the same invocation, for example `studio/server.py studio/catalog.py web/app.js`. The script checks Slurm is idle, pauses Studio, updates the shared files, restarts the service and checks the served frontend. Frontend-only updates keep the service running. For new files, file removals, infrastructure changes, and dependencies, use the provisioning workflow above.
+
+The workstation needs Bash, Git, AWS CLI, the Session Manager plugin, OpenSSH, jq and GNU tar/coreutils. SSH uses the configured Ubuntu key and verifies the storage instance against known hosts. The production defaults target Ohio and the `neuronsim` profile. Override `AWS_PROFILE`, `AWS_REGION`, `STUDIO_STORAGE_ID`, `STUDIO_EXECUTOR_ID`, `STUDIO_BACKEND_ORIGIN`, and `STUDIO_HTTP_HOST` for another deployment.
+
+Each publish prints its temporary backup location on the storage head. On a failed update or verification the script attempts to restore those files. To revert a completed release, run the same publish command with the two revisions reversed. After a backend update, check the affected feature in Studio.

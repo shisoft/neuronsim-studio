@@ -60,3 +60,5 @@ In **Catalog → Models**, choose **Inspect** to see a revision’s electrical o
 - **LIF** uses NEURON to integrate a passive membrane and `Exp2Syn` conductances on one thread. Studio applies threshold detection, voltage reset, and the refractory period at fixed-step boundaries. Its editable defaults are −65 mV rest and reset, −50 mV threshold, 0.2 nF capacitance, 0.01 µS leak, and a 2 ms refractory period. [Leaky integrate-and-fire formulation](https://neuronaldynamics.epfl.ch/online/Ch1.S3.html) · [NEURON mechanisms](https://www.neuronsimulator.org/en/latest/progref/modelspec/programmatic/mechanisms/mech.html)
 
 **Catalog → Runtimes** lists each host installation, its Python environment, entrypoint, compiled library, and source files. Source inspection is read-only. Install new channel code through the host configuration and build the mechanism library before registering a model that uses it.
+
+To publish committed application changes to the existing AWS Studio, use [the release script](tools/deploy/release.sh) and its [usage and rollback instructions](docs/SLURM.md#publish-updates-to-the-running-studio).
