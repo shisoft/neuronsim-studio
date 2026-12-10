@@ -1,0 +1,138 @@
+{
+  "builtins": {
+    "hh": {
+      "name": "Hodgkin–Huxley (H–H)",
+      "solver": "NEURON built-in hh",
+      "parameters": {
+        "diameter_um": 20.0,
+        "length_um": 20.0,
+        "cm_uf_cm2": 1.0,
+        "temperature_c": 6.3,
+        "initial_voltage_mv": -65.0,
+        "sodium_reversal_mv": 50.0,
+        "potassium_reversal_mv": -77.0,
+        "gna_s_cm2": 0.12,
+        "gk_s_cm2": 0.036,
+        "gl_s_cm2": 0.0003,
+        "leak_reversal_mv": -54.3,
+        "spike_detection_mv": 0.0
+      }
+    },
+    "lif": {
+      "name": "Leaky integrate-and-fire (LIF)",
+      "solver": "NEURON fixed-step LIF",
+      "parameters": {
+        "rest_mv": -65.0,
+        "reset_mv": -65.0,
+        "threshold_mv": -50.0,
+        "capacitance_nf": 0.2,
+        "leak_us": 0.01,
+        "refractory_ms": 2.0
+      }
+    },
+    "hh-multicompartment": {
+      "name": "Hodgkin–Huxley (H–H) · multicompartment",
+      "solver": "NEURON built-in hh · reconstructed cables",
+      "parameters": {
+        "cm_uf_cm2": 1.0,
+        "temperature_c": 6.3,
+        "initial_voltage_mv": -65.0,
+        "sodium_reversal_mv": 50.0,
+        "potassium_reversal_mv": -77.0,
+        "gna_s_cm2": 0.12,
+        "gk_s_cm2": 0.036,
+        "gl_s_cm2": 0.0003,
+        "leak_reversal_mv": -54.3,
+        "spike_detection_mv": 0.0,
+        "axial_resistivity_ohm_cm": 100.0
+      }
+    }
+  },
+  "parameters": {
+    "potassium_reversal_mv": {
+      "name": "Potassium reversal (mV)",
+      "min": -130,
+      "max": -20,
+      "step": 0.1,
+      "description": "Sets Eₖ in compartments with a potassium ion mechanism."
+    },
+    "sodium_reversal_mv": {
+      "name": "Sodium reversal (mV)",
+      "min": 0,
+      "max": 120,
+      "step": 0.1,
+      "description": "Sets Eₙₐ in compartments with a sodium ion mechanism."
+    },
+    "dendritic_ih_scale": {
+      "name": "Dendritic Ih multiplier",
+      "min": 0,
+      "max": 5,
+      "step": 0.01,
+      "description": "Scales existing Ih conductance in basal and apical dendrites."
+    },
+    "passive_leak_scale": {
+      "name": "Passive leak multiplier",
+      "min": 0,
+      "max": 5,
+      "step": 0.01,
+      "description": "Scales existing passive leak across the cell."
+    },
+    "rest_mv": {
+      "name": "Resting voltage (mV)",
+      "min": -120,
+      "max": 0,
+      "description": "Leak reversal and initial voltage."
+    },
+    "reset_mv": {
+      "name": "Reset voltage (mV)",
+      "min": -120,
+      "max": 0,
+      "description": "Voltage immediately after a spike."
+    },
+    "threshold_mv": {
+      "name": "Spike threshold (mV)",
+      "min": -100,
+      "max": 0,
+      "description": "Voltage that triggers a spike."
+    },
+    "capacitance_nf": {
+      "name": "Membrane capacitance (nF)",
+      "min": 0.001,
+      "max": 5,
+      "description": "Capacitance of the single compartment."
+    },
+    "leak_us": {
+      "name": "Leak conductance (µS)",
+      "min": 0.0001,
+      "max": 1,
+      "description": "Linear membrane leak conductance."
+    },
+    "refractory_ms": {
+      "name": "Refractory period (ms)",
+      "min": 0,
+      "max": 50,
+      "description": "Time held at reset voltage after each spike."
+    }
+  },
+  "kinds": {
+    "minnie": [
+      "Minnie cortical column",
+      "Wiring v943 · skeletons v661"
+    ],
+    "l23": [
+      "Layer 2/3 archive",
+      "October 2026 archive"
+    ],
+    "cortical-archive": [
+      "Mouse visual cortex archive",
+      "November 2026 archive"
+    ]
+  },
+  "names": {
+    "published": "ModelDB 241165 · cACint209",
+    "downloaded": "Downloaded regional mechanisms",
+    "hh": "Hodgkin–Huxley (H–H) · single compartment",
+    "lif": "Leaky integrate-and-fire (LIF)",
+    "hh-multicompartment": "Hodgkin–Huxley (H–H) · multicompartment"
+  }
+}

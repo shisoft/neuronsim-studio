@@ -1,0 +1,597 @@
+use super::*;
+use std::sync::LazyLock;
+pub static SCHEMA: LazyLock<V> =
+    LazyLock::new(|| serde_json::from_str(include_str!("model_catalog.json")).unwrap());
+pub fn point(k: &str) -> bool {
+    matches!(k, "hh" | "lif")
+}
+pub fn settings(root: &Path) -> Result<V> {
+    if let Some(path) = std::env::var_os("NEURONSIM_STUDIO_CONFIG") {
+        return read(path);
+    }
+    let engine = root
+        .parent()
+        .context("missing workspace")?
+        .join("NeuronSim");
+    let out = engine.join("outputs");
+    let minnie = out.join("NeuronSim-minnie-column.WCVsAeuu");
+    let custom = out.join("mech-20261122");
+    let l23 = PathBuf::from(std::env::var_os("HOME").context("missing home")?)
+        .join("Downloads/neuron_10-26-2026-20261027T002512Z-1-001/neuron_10-26-2026");
+    Ok(json!({
+        "engine": engine,
+        "custom_launcher": custom.join("rerun.py"),
+        "state": root.join("outputs/studio"),
+        "data": {"minnie":minnie.join("data"),"l23":l23},
+        "reference_runs": {"minnie-published":minnie.join("outputs/aberra241165_ei96_1s/long_protocol"),"minnie-downloaded":custom.join("genoa/minnie/long_protocol"),"l23-published":out.join("NeuronSim-l23-current.9iguVDCM/outputs/parallel32_1s"),"l23-downloaded":custom.join("genoa/l23")},
+        "scheduler": "local",
+    }))
+}
+pub fn init(config: &V, state: &Path) -> Result<(V, V)> {
+    let mut cat = json!({"datasets":{},"models":{}});
+    let mut runtimes = json!({});
+    let kinds = &SCHEMA["kinds"];
+    let names = &SCHEMA["names"];
+    for (k, path) in config["data"].as_object().context("missing data")? {
+        if kinds[k].is_null() {
+            bail!("Unknown dataset kind {k}")
+        }
+        let p = std::path::absolute(s(path))?;
+        cat["datasets"][k] = json!({
+            "id": k,
+            "kind": k,
+            "path": p,
+            "name": kinds[k][0],
+            "revision": kinds[k][1],
+            "notes": "",
+            "archived": false,
+        });
+    }
+    for k in [
+        "published",
+        "downloaded",
+        "hh",
+        "lif",
+        "hh-multicompartment",
+    ] {
+        let launcher = if k == "downloaded" {
+            if config["custom_launcher"].is_null() {
+                continue;
+            }
+            &config["custom_launcher"]
+        } else {
+            &V::Null
+        };
+        runtimes[k] = json!({"name":names[k],"launcher":launcher});
+        let revision = match k {
+            "published" => "241165",
+            "hh" => "Classic",
+            "lif" => "Classic · NEURON",
+            "hh-multicompartment" => "Classic · SWC",
+            _ => "Host installation",
+        };
+        let notes = if point(k) {
+            format!(
+                "Single-compartment baseline · {}",
+                s(&SCHEMA["builtins"][k]["solver"])
+            )
+        } else if k == "hh-multicompartment" {
+            "Uniform classical H–H channels on reconstructed cables".into()
+        } else {
+            String::new()
+        };
+        cat["models"][k] = json!({
+            "id": k,
+            "runtime": k,
+            "name": names[k],
+            "revision": revision,
+            "notes": notes,
+            "archived": false,
+        });
+    }
+    for (k, v) in config["model_runtimes"].as_object().into_iter().flatten() {
+        if names[k].is_null() && v["launcher"].is_string() {
+            runtimes[k] = v.clone()
+        }
+    }
+    if state.join("catalog.json").is_file() {
+        let disk = read(state.join("catalog.json"))?;
+        for k in ["datasets", "models"] {
+            cat[k] = overlay(cat[k].take(), &disk[k]);
+        }
+    }
+    Ok((cat, runtimes))
+}
+fn sorted(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .collect();
+    paths.sort();
+    paths
+}
+fn allowed(k: &str) -> Vec<&'static str> {
+    let mut keys: Vec<_> = SCHEMA["parameters"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .filter(|p| {
+            if k == "lif" {
+                !SCHEMA["builtins"]["lif"]["parameters"][p].is_null()
+            } else {
+                SCHEMA["builtins"]["lif"]["parameters"][p].is_null()
+                    && !(k.starts_with("hh") && *p == "dendritic_ih_scale")
+            }
+        })
+        .collect();
+    keys.sort();
+    keys
+}
+fn field(v: &V, name: &str, max: usize, required: bool) -> Result<String> {
+    let Some(value) = v.as_str() else {
+        return bad(format!("{name} must be text"));
+    };
+    let text = value.trim();
+    if text.chars().count() > max || (required && text.is_empty()) {
+        return bad(format!("Invalid {name} length"));
+    }
+    Ok(text.into())
+}
+fn storage_size(root: &Path) -> Result<V> {
+    fn sum(root: &Path, skip: bool) -> Result<u64> {
+        let mut total = 0;
+        for e in fs::read_dir(root)? {
+            let e = e?;
+            if skip && e.file_name() == ".studio-index" {
+                continue;
+            }
+            let p = e.path();
+            if e.file_type()?.is_dir() {
+                total += sum(&p, false)?
+            } else if !p.is_dir() {
+                total += p.metadata()?.len()
+            }
+        }
+        Ok(total)
+    }
+    let idx = root.join(".studio-index");
+    let reported = read(idx.join("size-report.json"))
+        .ok()
+        .and_then(|v| v["source_bytes"].as_u64());
+    let bytes = match reported {
+        Some(n) => n,
+        None => sum(root, true)?,
+    };
+    Ok(json!({"data_bytes":bytes,"index_bytes":if idx.is_dir(){sum(&idx,false)?}else{0}}))
+}
+impl App {
+    pub fn engine(&self) -> PathBuf {
+        PathBuf::from(s(&self.config["engine"]))
+    }
+    pub fn files(&self, key: &str) -> Result<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)> {
+        if self.runtimes[key].is_null() {
+            return missing("Unknown runtime");
+        }
+        if !SCHEMA["builtins"][key].is_null() {
+            let root = self.root.join("studio");
+            let mut files = vec![
+                root.join("point_models.py"),
+                root.join("model_parameters.py"),
+            ];
+            if key == "hh-multicompartment" {
+                files.push(root.join("hh_morphology.py"))
+            }
+            return Ok((root, files, vec![]));
+        }
+        let (root, mut files) = if let Some(v) = self.runtimes[key]["launcher"].as_str() {
+            let p = PathBuf::from(v);
+            let r = p.parent().context("invalid launcher")?.to_path_buf();
+            (r.clone(), vec![p, r.join("cell_no_field.py")])
+        } else {
+            let r = self.engine().join("vendor/aberra2018");
+            (
+                r.clone(),
+                vec![
+                    r.join("cells/L4_LBC_cACint209_1/biophysics.hoc"),
+                    r.join("SOURCE_MANIFEST.json"),
+                ],
+            )
+        };
+        let mut libs = vec![];
+        for p in sorted(&root.join("mechanisms")) {
+            if p.extension().is_some_and(|e| e == "mod") {
+                files.push(p)
+            } else if p.join("libnrnmech.so").is_file() {
+                libs.push(p.join("libnrnmech.so"))
+            }
+        }
+        Ok((root, files, libs))
+    }
+    pub fn available(&self, key: &str) -> bool {
+        self.engine().join(".venv/bin/python").is_file()
+            && self.files(key).is_ok_and(|(_, f, l)| {
+                (!l.is_empty() || !SCHEMA["builtins"][key].is_null())
+                    && f.iter().all(|p| p.is_file())
+            })
+    }
+    pub fn source(&self, key: &str, name: &str) -> Result<String> {
+        let (root, files, _) = self.files(key)?;
+        for p in files {
+            if p.strip_prefix(&root).ok() == Some(Path::new(name))
+                && p.is_file()
+                && p.metadata()?.len() <= 262144
+                && p.canonicalize()?.starts_with(root.canonicalize()?)
+            {
+                return Ok(String::from_utf8_lossy(&fs::read(p)?).into_owned());
+            }
+        }
+        missing("Runtime source unavailable")
+    }
+    fn roots(&self) -> Vec<PathBuf> {
+        if self.config["dataset_roots"].is_array() {
+            strings(&self.config["dataset_roots"])
+                .map(PathBuf::from)
+                .collect()
+        } else {
+            self.config["data"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, v)| Some(Path::new(s(v)).parent()?.to_path_buf()))
+                .collect()
+        }
+    }
+    pub fn list_catalog(&self, sizes: bool) -> Result<V> {
+        let cat = self.catalog.lock().unwrap().clone();
+        let mut datasets = vec![];
+        for v in cat["datasets"].as_object().unwrap().values() {
+            let mut e = v.clone();
+            if sizes {
+                let path = PathBuf::from(s(&v["path"]));
+                e["size"] = self
+                    .sizes
+                    .lock()
+                    .unwrap()
+                    .entry(path.clone())
+                    .or_insert_with(|| storage_size(&path).unwrap_or(V::Null))
+                    .clone();
+            }
+            datasets.push(e)
+        }
+        let models = cat["models"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| {
+                let k = s(&v["runtime"]);
+                overlay(
+                    v.clone(),
+                    &json!({"available":self.available(k),"point_model":point(k)}),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut runtimes = vec![];
+        for (k, r) in self.runtimes.as_object().unwrap() {
+            let (root, files, libs) = self.files(k)?;
+            let b = &SCHEMA["builtins"][k];
+            let relative = |p: &PathBuf| {
+                p.strip_prefix(&root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let entry = if !b.is_null() {
+                s(&b["solver"])
+            } else if let Some(p) = r["launcher"].as_str() {
+                Path::new(p)
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or("")
+            } else {
+                "ModelDB HOC profile"
+            };
+            runtimes.push(json!({
+                "id": k,
+                "name": r["name"],
+                "available": self.available(k),
+                "folder": root,
+                "python": self.engine().join(".venv/bin/python"),
+                "entrypoint": entry,
+                "built_in": !b.is_null(),
+                "point_model": point(k),
+                "parameters": allowed(k),
+                "defaults": b.get("parameters").cloned().unwrap_or(json!({})),
+                "mechanism_count": files.iter().filter(|p|p.extension().is_some_and(|x|x=="mod")).count(),
+                "libraries": libs.iter().map(relative).collect::<Vec<_>>(),
+                "sources": files.iter().filter(|p|p.is_file()).map(relative).collect::<Vec<_>>(),
+            }));
+        }
+        Ok(json!({
+            "datasets": datasets,
+            "models": models,
+            "runtimes": runtimes,
+            "parameters": SCHEMA["parameters"],
+            "dataset_roots": self.roots(),
+        }))
+    }
+    pub fn refs(&self) -> Vec<(V, PathBuf)> {
+        self.config["reference_runs"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| {
+                let path = PathBuf::from(v.as_str().unwrap_or(s(&v["path"])));
+                if !path.join("summary.json").is_file() {
+                    return None;
+                }
+                let mut e = json!({"id":k});
+                if v.is_object() {
+                    for f in ["dataset", "model", "title"] {
+                        if let Some(a) = v.get(f) {
+                            e[f] = a.clone()
+                        }
+                    }
+                } else {
+                    let (d, m) = k.rsplit_once('-').unwrap_or(("", k));
+                    e["dataset"] = json!(d);
+                    e["model"] = json!(m)
+                }
+                Some((e, path))
+            })
+            .collect()
+    }
+    pub fn defaults(&self, kind: &str) -> V {
+        let cat = self.catalog.lock().unwrap();
+        let model = cat["models"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, v)| v["archived"] != true && self.available(s(&v["runtime"])))
+            .map(|(k, _)| k.as_str())
+            .unwrap_or("");
+        let minnie = kind == "minnie";
+        json!({
+            "model": model,
+            "duration": 25,
+            "onset": if minnie{5}else{0},
+            "pulse": if minnie{10}else{1},
+            "amplitude": if minnie{0.5}else{1.},
+            "weight": 0.01,
+            "threads": self.config["max_threads"].as_u64().unwrap_or(16),
+        })
+    }
+    pub fn public_catalog(&self) -> Result<V> {
+        let cat = self.list_catalog(false)?;
+        let mut defaults = json!({});
+        for k in SCHEMA["kinds"].as_object().unwrap().keys() {
+            defaults[k] = self.defaults(k)
+        }
+        let datasets = cat["datasets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                let mut e = json!({"hidden":v["hidden"].as_bool().unwrap_or(false)});
+                for k in ["id", "name", "revision", "kind", "archived"] {
+                    e[k] = v[k].clone()
+                }
+                e
+            })
+            .collect::<Vec<_>>();
+        Ok(overlay(
+            self.compute_status(false)?,
+            &json!({
+                "datasets": datasets,
+                "models": cat["models"],
+                "references": self.refs().into_iter().map(|(e,_)|e).collect::<Vec<_>>(),
+                "max_threads": self.config["max_threads"].as_u64().unwrap_or(16),
+                "sweep_limit": 16,
+                "experiment_defaults": defaults,
+                "example": self.config["example"],
+            }),
+        ))
+    }
+    fn validate_source(&self, b: &V) -> Result<PathBuf> {
+        let kind = s(&b["kind"]);
+        if SCHEMA["kinds"][kind].is_null() {
+            return bad("Choose a supported dataset format");
+        }
+        let path = PathBuf::from(field(&b["path"], "Dataset folder", 4096, true)?);
+        let Ok(root) = path.canonicalize() else {
+            return bad("Dataset folder unavailable");
+        };
+        if !path.is_absolute()
+            || !self
+                .roots()
+                .iter()
+                .any(|p| p.canonicalize().is_ok_and(|p| root.starts_with(p)))
+        {
+            return bad("Dataset folder must be inside a configured dataset root");
+        }
+        let files: &[&str] = match kind {
+            "minnie" => &[
+                "column/nodes.csv",
+                "column/edges.csv",
+                "column/summary.json",
+                "reconstructions/manifest.json",
+            ],
+            "cortical-archive" => &["contacts.csv", "cells.csv"],
+            _ => &["L23_all.csv"],
+        };
+        let inside = |p: &Path| p.canonicalize().is_ok_and(|v| v.starts_with(&root));
+        for name in files {
+            let p = root.join(name);
+            if !p.is_file() || !inside(&p) {
+                return bad(format!("Dataset folder needs a local {name}"));
+            }
+        }
+        let swc = root.join(match kind {
+            "minnie" => "reconstructions/swc",
+            "cortical-archive" => "swc",
+            _ => "SWC_L23",
+        });
+        if !swc.is_dir() || !inside(&swc) {
+            return bad("Missing local SWC directory");
+        }
+        for f in fs::read_dir(&swc)? {
+            let p = f?.path();
+            if p.extension().is_some_and(|s| s == "swc") && !inside(&p) {
+                return bad("SWC outside dataset");
+            }
+        }
+        let result = (|| -> Result<()> {
+            let d = dataset::Dataset::load(&json!({"kind":kind,"path":root}))?;
+            if !d.cells.values().any(|v| v["eligible"] == true) {
+                bail!("Dataset has no usable geometry")
+            }
+            if d.minnie {
+                let manifest = read(root.join("reconstructions/manifest.json"))?;
+                let records: HashSet<_> = manifest["records"]
+                    .as_array()
+                    .context("missing records")?
+                    .iter()
+                    .map(|v| s(&v["root_id"]))
+                    .collect();
+                if d.cells.keys().any(|k| {
+                    !records.contains(k.as_str()) || !d.swc.join(format!("{k}.swc")).is_file()
+                }) {
+                    bail!("Missing reconstruction")
+                }
+            } else {
+                let mut r = csv::Reader::from_path(&d.contacts)?;
+                let headers = r.headers()?;
+                for side in ["pre", "post"] {
+                    for f in ["root_id", "position_x", "position_y", "position_z"] {
+                        if !headers.iter().any(|h| h == format!("{side}_pt_{f}")) {
+                            bail!("Missing contact coordinates or root IDs")
+                        }
+                    }
+                }
+            }
+            d.verify()
+        })();
+        if let Err(e) = result {
+            return bad(format!("Cannot read the prepared dataset ({e})"));
+        }
+        Ok(root)
+    }
+    pub fn change(&self, category: &str, key: Option<&str>, b: &V) -> Result<V> {
+        if !matches!(category, "models" | "datasets") || !b.is_object() {
+            return bad("Expected a catalog object");
+        }
+        let source = if category == "datasets" && key.is_none() {
+            Some(self.validate_source(b)?)
+        } else {
+            None
+        };
+        let mut lock = self.catalog.lock().unwrap();
+        let mut cat = lock.clone();
+        let new = key.is_none();
+        let generated = format!(
+            "{}-{}",
+            if category == "datasets" {
+                "dataset"
+            } else {
+                "model"
+            },
+            &id()[..14]
+        );
+        let key = key.unwrap_or(&generated);
+        let mut e = cat[category][key].clone();
+        if !new && e.is_null() {
+            return missing("Unknown catalog entry");
+        }
+        if new {
+            e = json!({"id":key,"archived":false,"revision":field(&b["revision"],"Revision",100,true)?});
+            if let Some(path) = source {
+                if cat[category]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|v| v["path"] == json!(path) && v["kind"] == b["kind"])
+                {
+                    return bad("This dataset folder is already registered");
+                }
+                e["kind"] = b["kind"].clone();
+                e["path"] = json!(path);
+            } else {
+                let k = s(&b["runtime"]);
+                if !self.available(k) {
+                    return bad("Choose an installed model runtime");
+                }
+                e["runtime"] = json!(k);
+                let overrides = b.get("overrides").cloned().unwrap_or(json!({}));
+                let Some(obj) = overrides.as_object() else {
+                    return bad("Choose supported model parameters");
+                };
+                for (p, x) in obj {
+                    if !allowed(k).contains(&p.as_str()) {
+                        return bad("Choose supported model parameters");
+                    }
+                    let range = &SCHEMA["parameters"][p];
+                    if !x.as_f64().is_some_and(|n| {
+                        n >= range["min"].as_f64().unwrap() && n <= range["max"].as_f64().unwrap()
+                    }) {
+                        return bad(format!("Invalid {}", s(&range["name"])));
+                    }
+                }
+                if k == "lif" {
+                    let v = overlay(SCHEMA["builtins"][k]["parameters"].clone(), &overrides);
+                    if ["rest_mv", "reset_mv"]
+                        .iter()
+                        .any(|p| v[p].as_f64() >= v["threshold_mv"].as_f64())
+                    {
+                        return bad("Resting and reset voltages must be below the spike threshold");
+                    }
+                }
+                e["overrides"] = overrides;
+                if !b["parent"].is_null() {
+                    if cat["models"][s(&b["parent"])]["runtime"] != k {
+                        return bad("Choose a parent model that uses the same runtime");
+                    }
+                    e["parent"] = b["parent"].clone()
+                }
+            }
+        } else if category == "models"
+            && ["runtime", "revision", "overrides", "parent"]
+                .iter()
+                .any(|p| b.get(p).is_some())
+        {
+            return bad("Save electrical changes as a new model revision");
+        }
+        e["name"] = json!(field(
+            b.get("name").unwrap_or(&e["name"]),
+            "Name",
+            100,
+            true
+        )?);
+        let empty = json!("");
+        e["notes"] = json!(field(
+            b.get("notes").or(e.get("notes")).unwrap_or(&empty),
+            "Notes",
+            2000,
+            false
+        )?);
+        let Some(archived) = b.get("archived").unwrap_or(&e["archived"]).as_bool() else {
+            return bad("Archive status must be true or false");
+        };
+        e["archived"] = json!(archived);
+        if category == "datasets" {
+            let hidden = b
+                .get("hidden")
+                .or(e.get("hidden"))
+                .unwrap_or(&V::Bool(false))
+                .as_bool();
+            if hidden.is_none() || (hidden == Some(true) && !archived) {
+                return bad("Only archived datasets can be hidden");
+            }
+            e["hidden"] = json!(hidden)
+        }
+        cat[category][key] = e.clone();
+        write(&self.state.join("catalog.json"), &cat)?;
+        *lock = cat;
+        Ok(e)
+    }
+}

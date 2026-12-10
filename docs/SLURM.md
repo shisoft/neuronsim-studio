@@ -54,7 +54,7 @@ The example queue starts with zero workers and gives each job its own node. Para
 1. Create the cluster using `pcluster create-cluster --cluster-name NAME --cluster-configuration cluster.yaml`. The example uses public IPs for outbound bootstrap traffic and restricts SSH to the configured source. For private workers, use private subnets with the required outbound connectivity and set `AssignPublicIp: false`.
 2. On the head, choose a workspace that Slurm workers can mount at the same path. ParallelCluster's shared `/home` works for a temporary test. For durable datasets and recordings, mount separately managed shared storage and keep it independent of the cluster lifecycle.
 3. Stage the `NeuronSim-Studio` and `NeuronSim` checkouts under that workspace and install NEURON and its dependencies into `NeuronSim/.venv` on the cluster OS. Stage datasets and copy [the Studio settings](parallelcluster.studio.example.json) to `studio.json` in the workspace. Adjust the paths, memory, and thread cap to match the chosen worker.
-4. Run `sudo bash tools/slurm/setup-parallelcluster-head.sh /home/ubuntu/neuronsim ubuntu` from the Studio checkout. The service listens on loopback port 8770. Use an SSH or SSM tunnel to access it during testing. A public Studio deployment needs an authenticated reverse proxy.
+4. Build and install the Rust executable as described in [the AWS guide](AWS.md#4-install-studio-on-the-parallelcluster-head). Run `sudo bash tools/slurm/setup-parallelcluster-head.sh /home/ubuntu/neuronsim ubuntu` from the Studio checkout. The service listens on loopback port 8770. Use an SSH or SSM tunnel to access it during testing. A public Studio deployment needs an authenticated reverse proxy.
 5. From Studio, submit one experiment while the fleet is empty and verify that only one worker starts. Submit another while the first job still owns its worker and verify Slurm allocates a second node. Check that both runs can be replayed after the workers terminate.
 
 For an SSM tunnel from your workstation, replace `HEAD_INSTANCE_ID` with the ParallelCluster head ID, then visit `http://127.0.0.1:8770`.
@@ -115,10 +115,10 @@ See the scheduler references for [sbatch](https://slurm.schedmd.com/sbatch.html)
 
 ## Start the Studio on a Slurm node
 
-Create a host configuration from [the example](studio.example.json). Paths refer to the compute host. The engine checkout and its Python environment must be readable inside each allocation. The Studio directory and the run directory must also be visible there. Launch the server using the engine's Python:
+Create a host configuration from [the example](studio.example.json). Paths refer to the compute host. The engine checkout and its Python environment must be readable inside each allocation. The Studio directory and the run directory must also be visible there. Launch the installed Rust server from the Studio checkout:
 
 ```bash
-NEURONSIM_STUDIO_CONFIG=/path/to/host.json /path/to/NeuronSim/.venv/bin/python -m studio.server --port 8770
+NEURONSIM_STUDIO_CONFIG=/path/to/host.json /usr/local/bin/neuronsim-studio --port 8770
 ```
 
 From the workstation, open a loopback tunnel and visit `http://127.0.0.1:8768`:
@@ -141,7 +141,7 @@ tools/deploy/release.sh check HEAD~1 HEAD web/app.js
 tools/deploy/release.sh publish HEAD~1 HEAD web/app.js
 ```
 
-For a backend release, list all changed application files in the same invocation, for example `studio/server.py studio/catalog.py web/app.js`. The script checks Slurm is idle, pauses Studio, updates the shared files, restarts the service and checks the served frontend. Frontend-only updates keep the service running. For new files, file removals, infrastructure changes, and dependencies, use the provisioning workflow above.
+For changes to existing worker scripts, list the changed files in the same invocation. For Rust server changes, rebuild and install the executable on the executor head using [the AWS guide](AWS.md#release-an-application-update). The script checks Slurm is idle, pauses Studio, updates the shared files, restarts the service and checks the served frontend. Frontend-only updates keep the service running. For new files, file removals, infrastructure changes, and dependencies, use the provisioning workflow above.
 
 The workstation needs Bash, Git, AWS CLI, the Session Manager plugin, OpenSSH, jq and GNU tar/coreutils. SSH uses the configured Ubuntu key and verifies the storage instance against known hosts. The production defaults target Ohio and the `neuronsim` profile. Override `AWS_PROFILE`, `AWS_REGION`, `STUDIO_STORAGE_ID`, `STUDIO_EXECUTOR_ID`, `STUDIO_BACKEND_ORIGIN`, and `STUDIO_HTTP_HOST` for another deployment.
 

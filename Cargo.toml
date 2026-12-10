@@ -1,0 +1,24 @@
+[package]
+name = "neuronsim-studio"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+chrono = "0.4"
+csv = "1"
+flate2 = "1"
+indexmap = "2"
+once_cell = "1"
+ipnet = "2"
+libc = "0.2"
+rusqlite = "0.32"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }

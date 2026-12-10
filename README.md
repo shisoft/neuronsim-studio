@@ -17,7 +17,7 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
   The Soma map colors each recorded cell by voltage and marks spikes from the last simulated millisecond.
 - **Compare** aligns saved recordings and shows the settings that differ. Rank cells by connectivity, response latency, spike count, or changes between runs.
 
-The first deployment target is Genoa, followed by one cloud HPC node. A Python backend submits jobs to Slurm and serves recorded results to a browser client with a rotatable canvas-based morphology viewer. Each run records its dataset revision, exact cell IDs, model and mechanism versions, stimulus, solver settings, and recording coverage. Reference recipes and their recordings are available in the browser alongside new experiments.
+The first deployment target is Genoa, followed by one cloud HPC node. A Rust backend submits jobs to Slurm and serves recorded results to a browser client with a rotatable canvas-based morphology viewer. Each run records its dataset revision, exact cell IDs, model and mechanism versions, stimulus, solver settings, and recording coverage. Reference recipes and their recordings are available in the browser alongside new experiments.
 
 ## Deployment
 
@@ -32,11 +32,14 @@ Follow the [AWS deployment guide](docs/AWS.md) to provision a ParallelCluster ex
 
 ## Run the Studio
 
-Use the Python environment from a NeuronSim checkout with NumPy and NEURON installed:
+From the Studio checkout, build the server with stable Rust and Cargo. On Linux, install a C toolchain, SQLite development headers (Ubuntu package `libsqlite3-dev`), `pkg-config`, and `unzip`. Keep NumPy and NEURON in the sibling engine checkout’s Python environment for simulation jobs.
 
 ```bash
-../NeuronSim/.venv/bin/python -m studio.server --port 8767
+cargo build --release --locked --target-dir target
+./target/release/neuronsim-studio --port 8767
 ```
+
+Run `python3 tests/server_contract.py target/release/neuronsim-studio` to exercise the HTTP API with a temporary dataset, saved recordings and simulated Slurm commands.
 
 Open `http://127.0.0.1:8767`. With the original local checkout layout, Studio discovers the two datasets and four saved references automatically. Local jobs run one at a time. To use Slurm or change file paths, set `NEURONSIM_STUDIO_CONFIG` to a JSON configuration file based on [the example](docs/studio.example.json). Start the server on the Slurm node and reach it through an SSH loopback tunnel.
 
