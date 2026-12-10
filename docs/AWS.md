@@ -38,7 +38,7 @@ Mount the data volume at your chosen persistent mount point and verify it with `
   runs/                       writable manifests, catalog state, logs and recordings
 ```
 
-Clone the Studio checkout into `code/NeuronSim-Studio`. Obtain the compatible NeuronSim engine, compiled model mechanisms, and prepared datasets separately. Build the engine environment **at its final absolute path** for the cluster OS. Verify it can import `neuron` and `numpy`. For propagation video, workers also need Pillow, a C++17 compiler, and FFmpeg with the `libx264` encoder.
+Clone the Studio checkout into `code/NeuronSim-Studio`. Obtain the compatible NeuronSim engine, compiled model mechanisms, and prepared datasets separately. Build the engine environment **at its final absolute path** for the cluster OS. Verify it can import `neuron` and `numpy`. For propagation video, build the Rust renderer for the worker OS and architecture. On the writable storage host, stage it as `code/NeuronSim-Studio/target/release/neuronsim-video` with execute permission. Each worker needs `unzip`, the DejaVu Sans font (`fonts-dejavu-core` on Ubuntu), and FFmpeg with `libx264`. The renderer runs on the allocated worker.
 
 Configure the storage host's NFS server to export the exact three directories below to the cluster subnet. Replace `CLUSTER_SUBNET_CIDR` with the real CIDR before putting the entries in `/etc/exports.d/neuronsim.exports`. Keep the runs directory writable by the service user.
 

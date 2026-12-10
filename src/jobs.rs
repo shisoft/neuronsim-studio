@@ -564,8 +564,15 @@ impl App {
             .to_vec();
         if v["propagation_video"] == true {
             code.extend(
-                ["propagation_video.py", "propagation_video.cpp"]
-                    .map(|x| self.root.join("studio").join(x)),
+                [
+                    "studio/propagation_video.py",
+                    "src/bin/neuronsim-video.rs",
+                    "src/video/scene.rs",
+                    "src/video/legend.rs",
+                    "src/npz.rs",
+                    "Cargo.lock",
+                ]
+                .map(|x| self.root.join(x)),
             )
         }
         for e in fs::read_dir(engine.join("neuronsim"))? {
