@@ -3662,26 +3662,41 @@ function catalogSelectModel(id) {
 
 function runtimeImportForm(inventory) {
   if (!inventory.runtime_imports_enabled) return "";
-  return `<details class="catalog-install"><summary>Import model</summary>
+  return `<dialog id="import-dialog" aria-labelledby="import-title">
+    <header class="compute-dialog-header"><h2 id="import-title">Import model</h2>
+    <button class="btn small" type="button" id="import-close">Close</button></header>
     <form id="package-import" class="panel-body catalog-form">
-      <label>Source<select name="kind"><option value="zip">ZIP archive</option><option value="git">Public GitHub repository</option></select></label>
-      <label data-zip>ZIP archive (up to 8 MiB)<input name="archive" type="file" accept=".zip" required></label>
-      <div data-git hidden><label>Repository URL<input type="url" name="url" placeholder="https://github.com/owner/model"></label>
-      <label>Branch or tag<input name="ref" placeholder="Repository default branch"></label></div>
-      <p>Include studio-runtime.json at the package root. New jobs fetch the selected Git revision. Mechanisms are compiled on first use.</p>
-      <button class="btn" type="submit">Import model</button><output aria-live="polite"></output></form></details>`;
+      <fieldset class="import-method"><legend>Model source</legend>
+        <label><input type="radio" name="kind" value="zip" checked> ZIP archive</label>
+        <label><input type="radio" name="kind" value="git"> GitHub repository</label>
+      </fieldset>
+      <fieldset data-zip><label>ZIP archive (up to 8 MiB)<input name="archive" type="file" accept=".zip" required></label></fieldset>
+      <fieldset data-git hidden disabled><label>Public repository URL<input type="url" name="url" placeholder="https://github.com/owner/model" required></label>
+        <label>Branch or tag (optional)<input name="ref" placeholder="Default branch"></label></fieldset>
+      <p>Include <code>studio-runtime.json</code> at the package root.</p>
+      <output aria-live="polite"></output><button class="btn primary" type="submit">Import model</button>
+    </form></dialog>`;
+}
+
+function importAction(inventory) {
+  return inventory.runtime_imports_enabled ? button("Import model", 'id="import-open" aria-haspopup="dialog"', "primary") : "";
 }
 
 function connectPackageImport() {
   const form = $("#package-import");
   if (!form) return;
+  const dialog = $("#import-dialog");
   const fields = form.elements;
-  fields.kind.onchange = () => {
+  $("#import-open").onclick = () => dialog.showModal();
+  $("#import-close").onclick = () => dialog.close();
+  form.onchange = event => {
+    if (event.target.name !== "kind") return;
     const git = fields.kind.value === "git";
-    form.querySelector("[data-git]").hidden = !git;
-    form.querySelector("[data-zip]").hidden = git;
-    fields.url.required = git;
-    fields.archive.required = !git;
+    for (const [selector, hidden] of [["[data-zip]", git], ["[data-git]", !git]]) {
+      const group = form.querySelector(selector);
+      group.hidden = group.disabled = hidden;
+    }
+    form.querySelector("output").textContent = "";
   };
   form.onsubmit = async event => {
     event.preventDefault();
@@ -3730,6 +3745,7 @@ function runtimeCatalog(inventory, token) {
     header(
       "Catalog",
       "A runtime is the installed code used to execute one or more model revisions.",
+      importAction(inventory),
     ) +
     catalogTabs("runtimes") + runtimeImportForm(inventory) +
     `<div class="catalog-layout">${panel("Installed runtimes", entries || '<div class="empty">No runtimes configured.</div>')}
@@ -3839,7 +3855,7 @@ async function catalog(token) {
     )
     .join("");
   page.innerHTML =
-    header("Catalog", isDataset ? "Choose the cells and connectivity available to an experiment." : "A model revision pairs an installed runtime with a saved set of parameters.") +
+    header("Catalog", isDataset ? "Choose the cells and connectivity available to an experiment." : "A model revision pairs an installed runtime with a saved set of parameters.", isDataset ? "" : importAction(inventory)) +
     catalogTabs(category) + (isDataset ? "" : runtimeImportForm(inventory)) +
     `<div class="catalog-layout">
       ${panel(isDataset ? "Dataset revisions" : "Model revisions", rows || '<div class="empty">Nothing registered yet.</div>', button("Register " + singular, 'id="catalog-register"', "small"))}
