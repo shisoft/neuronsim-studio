@@ -1,5 +1,6 @@
 """Run against a built Studio binary; uses temporary state and simulated Slurm commands."""
 import json
+from package_contract import archive, SPEC
 import os
 from pathlib import Path
 import sqlite3
@@ -96,6 +97,7 @@ def exercise(binary):
         launcher = root / "model/adapter.py"
         put(launcher, "def simulate(run): pass\n")
         put(settings, {"engine": str(engine), "state": str(state), "data": {"minnie": str(data)},
+            "runtime_image":"local/studio@sha256:"+"1"*64,
             "model_runtimes": {"example": {"entrypoint": str(launcher)},
                                "legacy-python": {"launcher": str(launcher), "interface": "python-v1"},
                                "legacy-profile": {"launcher": str(launcher)},
@@ -185,6 +187,17 @@ def exercise(binary):
             assert snapshot["model_interface"] == "python-v1" and snapshot["model_entrypoint"] == str(launcher)
             assert str(launcher) in snapshot["model_sha256"]
             assert str(ROOT / "studio/model_api.py") in snapshot["code_sha256"]
+            imported = call("/api/catalog/import-runtime", archive({"studio-runtime.json": SPEC,
+                "src/model.py":"def simulate(run): pass","mechanisms/t.mod":"NEURON { SUFFIX t }"}), status=201)
+            managed = call("/api/catalog/manage")
+            item = next(r for r in managed["runtimes"] if r["id"] == imported["runtime"])
+            assert item["available"] and "src/model.py" in item["sources"]
+            assert call("/api/catalog/runtimes/"+item["id"]+"/source?file=src/model.py")["source"].startswith("def simulate")
+            imported_run = call("/api/runs", {**spec,"model":imported["id"]},status=201)
+            pinned = json.loads((state / imported_run["id"] / "manifest.json").read_text())
+            assert pinned["model_entrypoint"] == pinned["package"]["entrypoint"]
+            assert pinned["package"]["mechanism_digest"] and len(pinned["package"]["revision"]) == 64
+            assert not (state/"mechanism-cache").exists()
             assert call("/api/runs/ref/overview")["ids"] == CELLS
             trace = call("/api/runs/ref/trace?cell=" + CELLS[0])
             assert trace["v"] == [-65, 10, -70] and trace["spikes"] == [.1]

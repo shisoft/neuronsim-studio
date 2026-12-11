@@ -31,7 +31,7 @@ struct App {
     state: PathBuf,
     config: V,
     catalog: Mutex<V>,
-    runtimes: V,
+    runtimes: Mutex<V>,
     hosts: HashSet<String>,
     networks: Vec<Ipv4Net>,
     datasets: Mutex<HashMap<String, Arc<dataset::Dataset>>>,
@@ -110,6 +110,9 @@ impl App {
             (false, ["api", "catalog", "runtimes", key, "source"]) => ok(
                 json!({"source": if q.get("scope").is_some_and(|scope|scope=="launch") {self.launch_source(key,q.get("file").map(String::as_str).unwrap_or(""))?} else {self.source(key,q.get("file").map(String::as_str).unwrap_or(""))?}}),
             ),
+            (true, ["api", "catalog", "import-runtime"]) => {
+                Ok(Reply::Json(self.import_runtime(&body)?, 201))
+            }
             (true, ["api", "catalog", kind]) => {
                 Ok(Reply::Json(self.change(kind, None, &body)?, 201))
             }
@@ -196,7 +199,13 @@ async fn handle(
                 | "/api/sweeps"
                 | "/api/sweeps/estimate"
         );
-        let limit = if large { 4000000 } else { 160000 };
+        let limit = if path == "/api/catalog/import-runtime" {
+            12 * 1024 * 1024
+        } else if large {
+            4000000
+        } else {
+            160000
+        };
         if !parts
             .headers
             .get(header::CONTENT_TYPE)
@@ -322,7 +331,7 @@ async fn main() -> Result<()> {
         state,
         config,
         catalog: Mutex::new(catalog),
-        runtimes,
+        runtimes: Mutex::new(runtimes),
         hosts,
         networks,
         datasets: Default::default(),
