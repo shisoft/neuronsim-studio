@@ -22,7 +22,11 @@ def container(image, mounts, work, command, threads):
             "--env", "NEURON_MODULE_OPTIONS=-nogui", "--cpus", str(threads)]
     for src, dst, mode in mounts:
         args.extend(["--volume", f"{src}:{dst}:{mode}"])
-    subprocess.run([*args, "--workdir", work, "--entrypoint", command[0], image, *command[1:]], check=True)
+    env = os.environ.copy()
+    storage = Path("/etc/neuronsim-package-storage.conf")
+    if storage.is_file():
+        env.update(CONTAINERS_STORAGE_CONF=str(storage), XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}")
+    subprocess.run([*args, "--workdir", work, "--entrypoint", command[0], image, *command[1:]], check=True, env=env)
 
 
 def regular_tree(root):
@@ -65,6 +69,9 @@ def execute(manifest, output, threads, sweep_parent):
     output.mkdir(parents=True, exist_ok=True)
     worker_io.native.prepare_inputs(json.dumps(manifest), output, sweep_parent, threads)
     print(f"Runtime revision {package['revision']}", flush=True)
+    if Path("/etc/systemd/system/neuronsim-package-worker.service").is_file():
+        print("Preparing the isolated worker environment", flush=True)
+        subprocess.run(["sudo","-n","systemctl","start","neuronsim-package-worker.service"], check=True)
     lib = library(package, image, Path(package["cache"]), threads)
     # Only mount the individual job inputs and model; never expose the shared state directory.
     with tempfile.TemporaryDirectory(dir=output) as tmp:
