@@ -3203,6 +3203,7 @@ function replaySetup(run, info, summary, datasetName) {
     ["Model", recordedModel.name ?? run?.model_name ?? summary?.biophysics_profile ??
       (summary?.modeldb_id ? `ModelDB ${summary.modeldb_id}` : "")],
     ["Model revision", recordedModel.revision ?? run?.model_revision],
+    ...(run?.source_revision ? [["Pinned source", run.source_revision]] : []),
     ["Model runtime", recordedModel.runtime ?? run?.model_runtime],
     ["Simulation duration", number(summary?.duration_ms ?? info.duration, "ms")],
     ["Stimulus neuron IDs", list(target)],
@@ -3578,6 +3579,8 @@ function runtimeDetails(runtime) {
       <optgroup label="Model and mechanism files">${options(runtime.sources.filter(f=>!steps.some(step=>step.scope === "model" && step.file === f)).map(f=>["model/"+f,f]), "")}</optgroup>
     </select></label><pre id="runtime-code" class="log runtime-code" tabindex="0" aria-label="Selected source file"></pre>`;
   return `${source}<details class="catalog-install"><summary>Installation details</summary><dl class="runtime-facts">
+    ${runtime.import_revision ? `<dt>Imported revision</dt><dd class="mono">${esc(runtime.import_revision)}</dd>
+    <dt>Source</dt><dd>${esc(runtime.import_source.kind === "git" ? runtime.import_source.url+" · "+(runtime.import_source.ref || "HEAD") : "ZIP archive")}</dd>` : ""}
     <dt>Runtime folder</dt><dd class="mono">${esc(runtime.folder)}</dd>
     <dt>Python</dt><dd class="mono">${esc(runtime.python)}</dd>
     <dt>Mechanisms</dt><dd>${fmt(runtime.mechanism_count)} MOD files</dd>
@@ -3657,6 +3660,58 @@ function catalogSelectModel(id) {
   render();
 }
 
+function runtimeImportForm(inventory) {
+  if (!inventory.runtime_imports_enabled) return "";
+  return `<details class="catalog-install"><summary>Import model</summary>
+    <form id="package-import" class="panel-body catalog-form">
+      <label>Source<select name="kind"><option value="zip">ZIP archive</option><option value="git">Public GitHub repository</option></select></label>
+      <label data-zip>ZIP archive (up to 8 MiB)<input name="archive" type="file" accept=".zip" required></label>
+      <div data-git hidden><label>Repository URL<input type="url" name="url" placeholder="https://github.com/owner/model"></label>
+      <label>Branch or tag<input name="ref" placeholder="Repository default branch"></label></div>
+      <p>Include studio-runtime.json at the package root. New jobs fetch the selected Git revision. Mechanisms are compiled on first use.</p>
+      <button class="btn" type="submit">Import model</button><output aria-live="polite"></output></form></details>`;
+}
+
+function connectPackageImport() {
+  const form = $("#package-import");
+  if (!form) return;
+  const fields = form.elements;
+  fields.kind.onchange = () => {
+    const git = fields.kind.value === "git";
+    form.querySelector("[data-git]").hidden = !git;
+    form.querySelector("[data-zip]").hidden = git;
+    fields.url.required = git;
+    fields.archive.required = !git;
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const submit = form.querySelector("button");
+    const status = form.querySelector("output");
+    submit.disabled = true;
+    status.textContent = "Importing source…";
+    try {
+      const request = {kind: fields.kind.value};
+      if (request.kind === "git") {
+        request.url = fields.url.value.trim();
+        request.ref = fields.ref.value.trim();
+      } else {
+        const file = fields.archive.files[0];
+        if (file.size > 8 * 1024 * 1024) throw Error("Select a ZIP of 8 MiB or less.");
+        request.archive = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result.split(",")[1]);
+          reader.onerror = () => reject(Error("Could not read ZIP"));
+          reader.readAsDataURL(file);
+        });
+      }
+      const model = await api("/api/catalog/import-runtime", request);
+      state.catalog = await api("/api/catalog");
+      catalogSelectModel(model.id);
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = false; }
+  };
+}
+
 function runtimeCatalog(inventory, token) {
   const runtimes = inventory.runtimes;
   const selected =
@@ -3676,10 +3731,11 @@ function runtimeCatalog(inventory, token) {
       "Catalog",
       "A runtime is the installed code used to execute one or more model revisions.",
     ) +
-    catalogTabs("runtimes") +
+    catalogTabs("runtimes") + runtimeImportForm(inventory) +
     `<div class="catalog-layout">${panel("Installed runtimes", entries || '<div class="empty">No runtimes configured.</div>')}
       ${panel(selected ? esc(selected.name) : "Runtime", `<div class="panel-body"><h3 class="catalog-subhead">Model revisions using this runtime</h3><div class="actions">${linked.map(m=>button(esc(m.name+" · "+m.revision), `data-linked-model="${esc(m.id)}"`, "small")).join("") || "No model revisions registered."}</div>${runtimeDetails(selected)}</div>`)}</div>`;
   connectCatalogTabs();
+  connectPackageImport();
   page.querySelectorAll("[data-runtime]").forEach((element) => {
     element.onclick = () => {
       state.catalogRuntime = element.dataset.runtime;
@@ -3784,7 +3840,7 @@ async function catalog(token) {
     .join("");
   page.innerHTML =
     header("Catalog", isDataset ? "Choose the cells and connectivity available to an experiment." : "A model revision pairs an installed runtime with a saved set of parameters.") +
-    catalogTabs(category) +
+    catalogTabs(category) + (isDataset ? "" : runtimeImportForm(inventory)) +
     `<div class="catalog-layout">
       ${panel(isDataset ? "Dataset revisions" : "Model revisions", rows || '<div class="empty">Nothing registered yet.</div>', button("Register " + singular, 'id="catalog-register"', "small"))}
       ${panel(
@@ -3851,6 +3907,7 @@ async function catalog(token) {
   }
 
   connectCatalogTabs();
+  connectPackageImport();
   connectRuntimeSource(runtime, token);
   $("#catalog-register").onclick = () => {
     state.catalogRegister = true;

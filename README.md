@@ -72,6 +72,8 @@ Open **Catalog** to register prepared datasets and model entries, edit names and
 
 Each installed runtime has an `entrypoint` that implements `simulate(run)`. Under `model_runtimes`, use an absolute Python file path for a new model, or use `studio/morphology_model.py` with a separate absolute `profile` path for a Mark-style biophysics profile. Install dependencies, restart Studio, and select the runtime when registering a model revision. Existing launcher configurations remain supported.
 
+Hosts with a pinned rootless Podman worker image can import models from ZIP archives and public GitHub repositories. Studio pins Git revisions at submission and compiles changed mechanisms when a worker starts the run. See the [package format and worker setup](docs/MODEL_INTERFACE.md#import-a-model-from-zip-or-git).
+
 Register a new entry when the dataset revision or runtime changes. Archiving removes an entry from new experiments and keeps saved runs available. The catalog persists as `catalog.json` in the configured Studio state directory.
 
 In **Catalog → Models**, choose **Inspect** to see a revision’s electrical overrides and browse its runtime source. **Create revision** keeps the same runtime and starts from the selected revision’s settings. You can set sodium and potassium reversal potentials and scale passive leak or dendritic Ih conductance. Blank fields inherit the runtime’s defaults. Run manifests and summaries record the selected revision and its overrides.

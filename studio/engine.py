@@ -28,6 +28,9 @@ def run(manifest, output, threads, sweep_parent=None):
     print("Studio stage: preparing", flush=True)
     output.mkdir(parents=True, exist_ok=True)
     os.environ.update(NEURON_MODULE_OPTIONS="-nogui", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    if manifest.get("package"):
+        from studio.package_worker import execute
+        return execute(manifest, output, threads, sweep_parent)
     from studio import worker_io
     engine = Path(manifest["engine"])
     sys.path[:0] = [str(engine), str(engine / "tools")]

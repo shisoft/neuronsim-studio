@@ -150,7 +150,8 @@ pub fn init(config: &V, state: &Path) -> Result<(V, V)> {
     }
     if state.join("catalog.json").is_file() {
         let disk = read(state.join("catalog.json"))?;
-        for k in ["datasets", "models"] {
+        runtimes = overlay(runtimes, &disk["imports"]);
+        for k in ["datasets", "models", "imports"] {
             cat[k] = overlay(cat[k].take(), &disk[k]);
         }
     }
@@ -221,11 +222,71 @@ fn storage_size(root: &Path) -> Result<V> {
     Ok(json!({"data_bytes":bytes,"index_bytes":if idx.is_dir(){sum(&idx,false)?}else{0}}))
 }
 impl App {
+    pub fn runtime(&self, key: &str) -> V {
+        self.runtimes.lock().unwrap()[key].clone()
+    }
+    pub fn package_image(&self) -> Option<&str> {
+        self.config["runtime_image"].as_str().filter(|image| {
+            image.split_once("@sha256:").is_some_and(|(name, digest)| {
+                !name.is_empty()
+                    && !name.starts_with('-')
+                    && !name.chars().any(char::is_whitespace)
+                    && digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            })
+        })
+    }
+    pub fn package_source(&self, request: &V) -> Result<V> {
+        let mut input = tempfile::tempfile()?;
+        serde_json::to_writer(&mut input, request)?;
+        use std::io::Seek;
+        input.rewind()?;
+        let result = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(self.root.join("studio/runtime_package.py"))
+            .arg(self.state.join("runtime-packages"))
+            .stdin(input)
+            .output()?;
+        if !result.status.success() {
+            return bad(format!(
+                "Runtime import: {}",
+                String::from_utf8_lossy(&result.stderr)
+                    .chars()
+                    .take(1000)
+                    .collect::<String>()
+            ));
+        }
+        Ok(serde_json::from_slice(&result.stdout)?)
+    }
+    pub fn import_runtime(&self, request: &V) -> Result<V> {
+        if self.package_image().is_none() {
+            return bad("An operator must configure a digest-pinned runtime_image before imports");
+        }
+        let package = self.package_source(request)?;
+        let key = format!("import-{}", id());
+        let source = if request["kind"] == "git" {
+            json!({"kind":"git","url":request["url"],"ref":request["ref"]})
+        } else {
+            json!({"kind":"zip"})
+        };
+        let runtime = json!({"name":package["name"],"entrypoint":package["entrypoint"],"source":source,"package":package});
+        let model = json!({"id":key,"runtime":key,"name":package["name"],"revision":if source["kind"]=="git"{"Git · pinned per run"}else{"ZIP snapshot"},"archived":false,"notes":"","overrides":{}});
+        let mut lock = self.catalog.lock().unwrap();
+        let mut next = lock.clone();
+        next["imports"][&key] = runtime.clone();
+        next["models"][&key] = model.clone();
+        write(&self.state.join("catalog.json"), &next)?;
+        self.runtimes.lock().unwrap()[&key] = runtime;
+        *lock = next;
+        Ok(model)
+    }
     pub fn engine(&self) -> PathBuf {
         PathBuf::from(s(&self.config["engine"]))
     }
     pub fn model_supports(&self, key: &str, feature: &str) -> bool {
-        let runtime = &self.runtimes[key];
+        let runtime = self.runtime(key);
         if runtime["entrypoint"] != MORPH_ENTRY && runtime["entrypoint"] != POINT_ENTRY {
             runtime["capabilities"][feature].as_bool().unwrap_or(false)
         } else {
@@ -233,7 +294,19 @@ impl App {
         }
     }
     pub fn files(&self, key: &str) -> Result<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)> {
-        if self.runtimes[key].is_null() {
+        let runtime = self.runtime(key);
+        if !runtime["package"].is_null() {
+            let package = &runtime["package"];
+            let root = PathBuf::from(s(&package["root"]));
+            let files = package["files"]
+                .as_object()
+                .context("Missing package source index")?
+                .keys()
+                .map(|p| root.join(p))
+                .collect();
+            return Ok((root, files, vec![]));
+        }
+        if runtime.is_null() {
             return missing("Unknown runtime");
         }
         if !SCHEMA["builtins"][key].is_null() {
@@ -247,17 +320,16 @@ impl App {
             }
             return Ok((root, files, vec![]));
         }
-        let (root, mut files) = if let Some(v) =
-            self.runtimes[key]["profile"].as_str().or_else(|| {
-                self.runtimes[key]["entrypoint"]
-                    .as_str()
-                    .filter(|p| Path::new(p).is_absolute())
-            }) {
+        let (root, mut files) = if let Some(v) = runtime["profile"].as_str().or_else(|| {
+            runtime["entrypoint"]
+                .as_str()
+                .filter(|p| Path::new(p).is_absolute())
+        }) {
             let p = PathBuf::from(v);
             let r = p.parent().context("invalid launcher")?.to_path_buf();
-            if self.runtimes[key]["entrypoint"] != MORPH_ENTRY {
+            if runtime["entrypoint"] != MORPH_ENTRY {
                 let mut files = vec![p];
-                for source in strings(&self.runtimes[key]["sources"]) {
+                for source in strings(&runtime["sources"]) {
                     let path = Path::new(source);
                     if !path
                         .components()
@@ -292,11 +364,12 @@ impl App {
         Ok((root, files, libs))
     }
     pub fn available(&self, key: &str) -> bool {
-        self.engine().join(".venv/bin/python").is_file()
+        (self.runtime(key)["package"].is_null() || self.package_image().is_some())
+            && self.engine().join(".venv/bin/python").is_file()
             && self.files(key).is_ok_and(|(_, f, l)| {
                 (!l.is_empty()
                     || !SCHEMA["builtins"][key].is_null()
-                    || self.runtimes[key]["entrypoint"] != MORPH_ENTRY)
+                    || self.runtime(key)["entrypoint"] != MORPH_ENTRY)
                     && f.iter().all(|p| p.is_file())
             })
     }
@@ -323,9 +396,9 @@ impl App {
         steps
     }
     pub fn launch_source(&self, key: &str, file: &str) -> Result<String> {
-        if self.runtimes[key].is_null()
+        if self.runtime(key).is_null()
             || !(self.launch_files().iter().any(|(_, p, _)| *p == file)
-                || (self.runtimes[key]["entrypoint"] == file && Path::new(file).is_relative()))
+                || (self.runtime(key)["entrypoint"] == file && Path::new(file).is_relative()))
         {
             return missing("Unknown launch script");
         }
@@ -395,7 +468,8 @@ impl App {
             })
             .collect::<Vec<_>>();
         let mut runtimes = vec![];
-        for (k, r) in self.runtimes.as_object().unwrap() {
+        let installed = self.runtimes.lock().unwrap().clone();
+        for (k, r) in installed.as_object().unwrap() {
             let (root, files, libs) = self.files(k)?;
             let b = &SCHEMA["builtins"][k];
             let relative = |p: &PathBuf| {
@@ -440,8 +514,9 @@ impl App {
                 "mechanism_count": files.iter().filter(|p|p.extension().is_some_and(|x|x=="mod")).count(),
                 "libraries": libs.iter().map(relative).collect::<Vec<_>>(),
                 "launch_steps": steps,
+                "import_source":r["source"], "import_revision":r["package"]["revision"],
                 "profile_file": r["profile"].as_str().and_then(|p|Path::new(p).file_name()?.to_str()),
-                "launcher_file": r["entrypoint"].as_str().filter(|p|Path::new(p).is_absolute()).and_then(|p|Path::new(p).file_name()?.to_str()),
+                "launcher_file": r["entrypoint"].as_str().filter(|p|Path::new(p).is_absolute()).and_then(|p|Path::new(p).strip_prefix(&root).ok()?.to_str()),
                 "interface": "python-v1",
                 "sources": files.iter().filter(|p|p.is_file()).map(relative).collect::<Vec<_>>(),
             }));
@@ -452,6 +527,7 @@ impl App {
             "runtimes": runtimes,
             "parameters": SCHEMA["parameters"],
             "dataset_roots": self.roots(),
+            "runtime_imports_enabled": self.package_image().is_some(),
         }))
     }
     pub fn refs(&self) -> Vec<(V, PathBuf)> {

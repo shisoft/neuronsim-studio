@@ -556,6 +556,28 @@ impl App {
             }
             Ok(result)
         };
+        let installed = self.runtime(runtime);
+        let mut package = installed["package"].clone();
+        if installed["source"]["kind"] == "git" {
+            package = self.package_source(&installed["source"])?;
+        }
+        let mut entry = installed["entrypoint"].clone();
+        let mut package_hashes = V::Null;
+        if !package.is_null() {
+            let image = self.package_image().context("Runtime imports disabled")?;
+            package["image"] = json!(image);
+            package["cache"] = json!(self.state.join("mechanism-cache"));
+            entry = package["entrypoint"].clone();
+            let root = Path::new(s(&package["root"]));
+            package_hashes = json!({});
+            for (file, hash) in package["files"]
+                .as_object()
+                .context("missing file hashes")?
+            {
+                package_hashes[root.join(file).to_str().context("invalid package path")?] =
+                    hash.clone();
+            }
+        }
         let (_, mut models, libs) = self.files(runtime)?;
         models.extend(libs);
         let mut code = [
@@ -569,6 +591,9 @@ impl App {
         ]
         .map(|x| self.root.join("studio").join(x))
         .to_vec();
+        if !package.is_null() {
+            code.push(self.root.join("studio/package_worker.py"));
+        }
         code.extend(
             [
                 "Cargo.lock",
@@ -597,7 +622,7 @@ impl App {
                 code.push(p)
             }
         }
-        if !d.minnie && self.runtimes[runtime]["entrypoint"] == "studio/morphology_model.py" {
+        if !d.minnie && installed["entrypoint"] == "studio/morphology_model.py" {
             code.extend(
                 [
                     "run_l23.py",
@@ -614,15 +639,16 @@ impl App {
             "data": d.path,
             "dataset_kind": e["kind"],
             "dataset_name": e["name"],
-            "model_entrypoint": self.runtimes[runtime]["entrypoint"],
-            "model_profile": self.runtimes[runtime]["profile"],
+            "package":package,
+            "model_entrypoint": entry,
+            "model_profile": installed["profile"],
             "model_interface": "python-v1",
             "model_runtime": runtime,
             "model_name": model["name"],
             "model_revision": model["revision"],
             "model_overrides": model.get("overrides").cloned().unwrap_or(json!({})),
             "input_sha256": hashes(files,Some(&d.path))?,
-            "model_sha256": hashes(models,None)?,
+            "model_sha256": if package_hashes.is_null(){hashes(models,None)?}else{package_hashes},
             "code_sha256": hashes(code,None)?,
             "topology": d.topology(&v["simulate"])?,
             "dt_ms": 0.025,
@@ -942,9 +968,13 @@ impl App {
             info["latest_attempt"] = json!(latest);
             info["retryable"] = json!(latest && RETRY.contains(&s(&state["state"])))
         }
+        if !info["package"].is_null() {
+            info["source_revision"] = info["package"]["revision"].clone();
+        }
         for k in [
             "engine",
             "data",
+            "package",
             "custom_launcher",
             "input_sha256",
             "model_sha256",
