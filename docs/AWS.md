@@ -133,6 +133,10 @@ For shared access, configure the frontend's HTTPS reverse proxy to authenticate 
 3. Open **Replay**, inspect a soma trace, and play the MP4 if you enabled propagation video. After the five-minute idle period, allow time for EC2 termination. Confirm the worker is gone and the recording still opens.
 4. For startup failures, inspect `journalctl -u neuronsim-studio-parallelcluster` on the head, the job log in Studio, and the ParallelCluster CloudWatch logs for worker bootstrap or NFS mount errors.
 
+## Imported models on production
+
+Open **Catalog → Models → Import model** on the normal HTTPS endpoint. The executor configuration identifies the worker image by digest. Keep the OCI directory on shared read-only storage for the lifetime of that digest. The node bootstrap installs an on-demand preparation service. The first packaged job on a new worker starts that service to populate node-local rootless Podman storage. Subsequent jobs can reuse the image and compiled mechanism cache. The authenticated proxy allows a 12 MiB JSON request body for ZIP uploads up to 8 MiB. [Package format and worker setup](MODEL_INTERFACE.md#import-a-model-from-zip-or-git)
+
 ## Release an application update
 
 Production runs a versioned release on shared storage. The release promoted on December 11, 2026 (UTC) used `/srv/neuronsim/code/releases/7392115/{studio,engine}`. The frontend proxies authenticated HTTPS to the executor on private port 8770. The port 8080 debug deployment has been retired.
