@@ -14,7 +14,7 @@ The installer provisions Munge, the Slurm controller, the compute daemon, and th
 
 Jobs inherit the partition's wall-time policy unless the host JSON sets `time` or a CLI submission passes `--time`. New Genoa installs use `MaxTime=UNLIMITED`. To update an existing Genoa install, use `sudoedit /etc/slurm/slurm.conf` and set `MaxTime=UNLIMITED` on the `PartitionName=neuronsim` line. Apply the edit with `sudo scontrol reconfigure` and confirm it with `scontrol show partition neuronsim`.
 
-## AWS head with one on-demand worker
+## Alternative self-managed AWS head with one worker
 
 Install [the cloud Slurm example](../tools/slurm/aws-single-worker.conf.example) as `/etc/slurm/slurm.conf` on both Ubuntu hosts. Use their private addresses, the topology from `slurmd -C` on the worker, and a `RealMemory` value below the detected memory. Use the same Slurm version and Munge key on both hosts. Run `slurmctld` on the head and enable `slurmd` at boot on the worker. Use the cgroup settings from the Genoa installer on the worker.
 
@@ -98,18 +98,18 @@ For a threaded Minnie run, use `--runner minnie` and pass the usual Minnie runne
 
 ## Web UI contract
 
-The backend owns the job credentials and maps each authenticated user's Studio run ID to a server-owned attempt directory and its stored Slurm ID. It builds arguments from validated catalog entries, resource limits and form parameters. The browser sends typed experiment settings and Studio IDs. Run CLI invocations with argument arrays.
+The backend owns the job credentials and maps each Studio run ID to a server-owned attempt directory and its stored Slurm ID. It builds arguments from validated catalog entries, resource limits and form parameters. The browser sends typed experiment settings and Studio IDs. Run CLI invocations with argument arrays.
 
 | UI action | Backend behavior |
 | --- | --- |
 | Launch | Create an attempt once and call `submit`. Save the submitted manifest before scheduling. |
-| Status | Poll `status`, which looks in the queue, controller, then job accounting if available. Persist terminal states in the Studio database. Show the Slurm reason and retain an unknown state while scheduler information is unavailable. |
+| Status | Poll `status`, which looks in the queue, controller, then job accounting if available. Persist terminal states in the attempt’s `state.json`. Show the Slurm reason and retain an unknown state while scheduler information is unavailable. |
 | Logs and progress | Read the managed log files or use `logs` for recent text. Show solver progress separately from scheduler state. |
 | Cancel | Authorize the attempt, then call `cancel`. Refresh status to confirm the outcome. |
 | Retry or duplicate | Use a new attempt directory. If the submission response is lost, reconcile `submission.json` with Slurm before allowing another launch. |
 | Replay | Open recordings after the scheduler reports successful completion and the attempt contains its published `results/` directory. |
 
-The Genoa setup uses Slurm controller state with one-day retention. Configure accounting for longer scheduler history on the cloud node, or retain job outcomes in the Studio database. Slurm's job-completion log is available to the host administrator.
+The Genoa setup uses Slurm controller state with one-day retention. Configure accounting for longer scheduler history on the cloud node, or retain job outcomes in the attempt’s `state.json`. Slurm's job-completion log is available to the host administrator.
 
 See the scheduler references for [sbatch](https://slurm.schedmd.com/sbatch.html), [squeue](https://slurm.schedmd.com/squeue.html), [sacct](https://slurm.schedmd.com/sacct.html), and [scancel](https://slurm.schedmd.com/scancel.html).
 
@@ -127,7 +127,7 @@ From the workstation, open a loopback tunnel and visit `http://127.0.0.1:8768`:
 ssh -N -L 8768:127.0.0.1:8770 Shisoft-Genoa
 ```
 
-New browser experiments default to the host configuration’s `max_threads` and allow smaller counts. On Genoa the cap is 96, one usable hardware thread per physical core, with `physical_cores_only` enabled. Slurm allocates CPUs according to that setting and the batch step binds to hardware threads. Each job gets the chosen name, or an automatic name listing changes from the dataset’s default protocol, model, thread count, and selection counts. Automatically named jobs recalculate their label when duplicated. The scheduler name includes a unique attempt suffix while Studio displays the full label.
+New browser experiments default to 16 compute threads, capped at the host’s `max_threads`. Threads can be adjusted per experiment and are fixed across a sweep. On Genoa the cap is 96, one usable hardware thread per physical core, with `physical_cores_only` enabled. Slurm allocates CPUs according to that setting and the batch step binds to hardware threads. Each job gets the chosen name, or an automatic name listing changes from the dataset’s default protocol, model, thread count, and selection counts. Automatically named jobs recalculate their label when duplicated. The scheduler name includes a unique attempt suffix while Studio displays the full label.
 
 Workers load `target/release/libneuronsim_worker.so` from the shared Studio checkout. Apply the [engine I/O hooks and test the shared build](../README.md#run-the-studio) on the storage host. To install the library elsewhere, export `NEURONSIM_WORKER_LIBRARY` in the worker environment. Sweep selection tables reside under `state/sweeps/<sweep-id>.inputs/`. Variants verify their input SHA-256 hashes and reuse the filtered tables when the selection and input revision match.
 
@@ -135,7 +135,7 @@ For **Generate propagation video**, workers run the prebuilt Rust `neuronsim-vid
 
 ### Publish updates to the running Studio
 
-Run [the release script](../tools/deploy/release.sh) from a clone containing both Git revisions. It updates existing files on the storage head's shared workspace. The base revision must match the live contents of every listed file. The target revision supplies the replacement bytes. Commit changes before publishing.
+Run [the release script](../tools/deploy/release.sh) from a clone containing both Git revisions. It reads the active systemd working directory from the executor and updates the matching files on shared storage. Use the [full release procedure](AWS.md#release-an-application-update) for compiled changes. The base revision must match the live contents of every listed file. The target revision supplies the replacement bytes. Commit changes before publishing.
 
 ```bash
 aws sso login --profile neuronsim

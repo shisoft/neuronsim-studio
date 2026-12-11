@@ -23,7 +23,6 @@ head=${STUDIO_EXECUTOR_ID:-i-093ec31580a2f31ac}
 ssh_storage=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=12
     -o 'ProxyCommand=aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters portNumber=%p'
     "ubuntu@$storage")
-root=/srv/neuronsim/code/NeuronSim-Studio
 unit=neuronsim-studio-parallelcluster
 origin=${STUDIO_BACKEND_ORIGIN:-http://172.31.5.81:8770}
 host=${STUDIO_HTTP_HOST:-3.145.25.169}
@@ -53,7 +52,20 @@ on_head() {
         return 1
     }
 }
+# Resolve the effective unit including release-specific systemd drop-ins.
+active_root() {
+    local id params
+    params=$(jq -nc --arg cmd "systemctl show $unit --property=WorkingDirectory --value" '{commands:[$cmd]}')
+    id=$(aws ssm send-command --instance-ids "$head" --document-name AWS-RunShellScript \
+        --parameters "$params" --query Command.CommandId --output text)
+    aws ssm wait command-executed --command-id "$id" --instance-id "$head" || return 1
+    aws ssm get-command-invocation --command-id "$id" --instance-id "$head" \
+        --query StandardOutputContent --output text
+}
+root=$(active_root)
+[[ $root =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo "Unexpected Studio working directory" >&2; exit 1; }
 check_base() {
+    [[ $(active_root) == "$root" ]] || { echo "Active release changed" >&2; return 1; }
     "${ssh_storage[@]}" "cd '$root' && sha256sum -c -" < "$stage/before"
 }
 check_base

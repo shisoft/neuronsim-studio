@@ -1,5 +1,7 @@
 # Deploy NeuronSim Studio on Azure
 
+This is an alternative deployment. The live service uses [AWS ParallelCluster](AWS.md).
+
 Start with an existing Azure resource group, an always-on Ubuntu head VM, and one Ubuntu worker that Slurm starts and deallocates. The head runs Studio, the Slurm controller, and an NFS export on a persistent managed data disk. Datasets and recordings stay available from the head while the worker is deallocated. Set up the head and its persistent storage first. Then create the worker and connect it to the head using the same filesystem paths. This layout is for the first worker. Measure disk and network throughput before moving the full Minnie volume onto it.
 
 ## 1. Confirm the target from the Windows laptop
@@ -51,7 +53,7 @@ sudo install -d -m 0755 -o slurm -g slurm /var/spool/slurmctld
 
 Install Azure CLI on the head for the worker power hooks. [Install Azure CLI on Ubuntu](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli-linux?pivots=apt)
 
-From your workstation, copy the exact Studio and NeuronSim source you want to deploy into `/srv/neuronsim/code/NeuronSim-Studio` and `/srv/neuronsim/code/NeuronSim`. Copy the prepared **small Minnie column** dataset into `/srv/neuronsim/datasets/minnie`. Use the same working-tree revisions as Genoa if you want its current features. A Git clone only includes committed changes. If transferring with `rsync`, use a host alias or address with the approved SSH route and replace each source path below.
+From your workstation, copy the exact Studio and NeuronSim source you want to deploy into `/srv/neuronsim/code/NeuronSim-Studio` and `/srv/neuronsim/code/NeuronSim`. Copy the prepared **small Minnie column** dataset into `/srv/neuronsim/datasets/minnie`. Use a committed Studio release from main and its compatible engine revision. A Git clone only includes committed changes. If transferring with `rsync`, use a host alias or address with the approved SSH route and replace each source path below.
 
 ```bash
 rsync -a --exclude=.git --exclude=.venv --exclude=outputs \
@@ -99,7 +101,7 @@ mkdir -p target/release
 install -m 0755 /tmp/neuronsim-build/release/{libneuronsim_worker.so,neuronsim-video} target/release/
 ```
 
-Apply the [engine worker I/O hooks](../README.md#run-the-studio) in the shared engine checkout. Use CPython 3.11 or later on the worker.
+Apply the [engine worker I/O and cell import hooks](../README.md#run-the-studio) in the shared engine checkout. Use CPython 3.11 or later on the worker.
 
 Save the following as `/etc/systemd/system/neuronsim-studio.service` on the head. Replace `studioops` if you chose a different operating account.
 
