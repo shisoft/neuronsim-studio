@@ -27,6 +27,7 @@ const state = {
   runList: [],
   view: "",
   showSkeletons: false,
+  showProbeSignals: true,
   showSynapses: { pre: true, post: true },
   search: "",
   kind: "",
@@ -397,6 +398,45 @@ function pickSkeletonAt(x, y, canvas) {
   return root;
 }
 
+// One recorded polyline per voltage row, in the order stored by NEURON.
+let replayProbes = null;
+const branchStops = [
+  [-80, 52, 78, 152, .48], [-72, 49, 74, 99, .38], [-69, 43, 60, 77, .32],
+  [-65, 45, 65, 84, .35], [-55, 91, 176, 122, .80],
+  [0, 204, 206, 97, 1], [52, 255, 225, 115, 1],
+];
+const branchPalette = Array.from({length: 133}, (_, index) => {
+  const mv = index - 80;
+  const hi = branchStops.findIndex(stop => stop[0] >= mv);
+  const a = branchStops[Math.max(0, hi - 1)], b = branchStops[hi];
+  const t = (mv - a[0]) / (b[0] - a[0] || 1);
+  const values = a.slice(1).map((value, i) => value + t * (b[i + 1] - value));
+  return `rgba(${values.join(",")})`;
+});
+function drawProbeSignals(ctx, project, w, h) {
+  const layer = replayProbes;
+  const voltages = state.frame?.branch;
+  if (!layer || !state.showProbeSignals || voltages?.length !== layer.points.length) return;
+  const key = [w,h,...transform.center,transform.span,state.yaw,state.pitch,state.zoom,state.panX,state.panY].join(",");
+  if (layer.key !== key) {
+    layer.paths = layer.points.map(points => {
+      const path = new Path2D();
+      if (points.length) path.moveTo(...project(points[0]));
+      for (let j = 1; j < points.length; j++) path.lineTo(...project(points[j]));
+      return path;
+    });
+    layer.key = key;
+  }
+  ctx.save();
+  ctx.lineWidth = 1.5;
+  ctx.lineCap = "round";
+  for (let i = 0; i < voltages.length; i++) {
+    ctx.strokeStyle = branchPalette[clamp(Math.round(voltages[i]) + 80, 0, 132)];
+    ctx.stroke(layer.paths[i]);
+  }
+  ctx.restore();
+}
+
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
   const size = canvasSize(viewCanvas);
@@ -414,6 +454,7 @@ function drawMorph() {
   renderedSomas = [];
   const selectedRoot = pendingSoma?.root ?? selected();
   if (state.view === "explore" && state.showSkeletons) drawSkeletonLayer(ctx, project, w, h);
+  if (state.view === "replay") drawProbeSignals(ctx, project, w, h);
   const activeSomas = [];
   for (const item of data().cells) {
     const [x, y] = project(item.position);
@@ -694,6 +735,7 @@ function viewLegend(replay) {
     );
     return (
       range("Soma voltage") +
+      (replayProbes && state.showProbeSignals ? '<span class="voltage-range branch-range">Skeleton voltage −80 <i aria-hidden="true"></i> +52 mV</span>' : "") +
       spike +
       (hasUnrecorded ? dot("Unrecorded", somaColors.unrecorded) : "") +
       selectedSoma
@@ -754,6 +796,8 @@ function viz(replay = false, primary = "", inspector = "", playback = "", videoU
           ${button(primaryLabel, 'id="map-primary-toggle" aria-controls="map-primary" aria-expanded="false"', "small")}
           ${button("Inspector", 'id="map-inspector-toggle" aria-controls="map-inspector" aria-expanded="false"', "small")}
           ${!replay ? button(state.showSkeletons ? "✓ Cell skeletons" : "Cell skeletons", `type="button" id="map-skeletons" aria-pressed="${!!state.showSkeletons}"`, "small") : ""}
+          ${replay && replayProbes ? button(`Recorded cell skeletons (${replayProbes.roots.length})`,
+            `id="map-branch-probes" aria-pressed="${state.showProbeSignals}"`, "small") : ""}
           ${button("Reset view", 'id="reset"', "small")}
           ${document.fullscreenEnabled ? button("Full screen", 'id="map-fullscreen" aria-pressed="false"', "small") : ""}
         </div>
@@ -784,6 +828,13 @@ function hookViz() {
     const side = control.dataset.synapseSide;
     state.showSynapses[side] = !state.showSynapses[side];
     control.setAttribute("aria-pressed", String(state.showSynapses[side]));
+    drawMorph();
+  };
+  const probeToggle = $("#map-branch-probes");
+  if (probeToggle) probeToggle.onclick = () => {
+    state.showProbeSignals = !state.showProbeSignals;
+    probeToggle.setAttribute("aria-pressed", String(state.showProbeSignals));
+    $(".map-footer .key").innerHTML = viewLegend(true);
     drawMorph();
   };
   const wide = matchMedia("(min-width: 1051px)");
@@ -1366,12 +1417,12 @@ function experimentCellPicker(spec, l23, branchProbes) {
     <p id="selection-help" class="notice"></p>
     <div class="selection table-wrap"><table class="cell-picker-table">
       <thead><tr><th scope="col">Cell · root ID</th><th scope="col">Simulate</th>
-        <th scope="col">Stimulate</th>${branchProbes ? '<th scope="col">Branch probe</th>' : ""}</tr></thead>
+        <th scope="col">Stimulate</th>${branchProbes ? '<th scope="col">Cell skeleton recording</th>' : ""}</tr></thead>
       <tbody id="selections"></tbody></table></div>
     <div class="cell-actions cell-list-footer"><span id="showing-cells" class="muted"></span>
       ${button("Show more", 'type="button" id="more-picks"', "small")}</div>
     <p class="notice">Soma voltage and spikes are recorded for every simulated cell.
-      ${l23 ? "Select one stimulus target." : branchProbes ? "Select up to eight cells for detailed branch voltage." : ""}</p>
+      ${l23 ? "Select one stimulus target." : branchProbes ? "Select up to eight cells to record voltage along their skeletons." : ""}</p>
     </div>`;
 
   function attach(refresh) {
@@ -1492,7 +1543,7 @@ function experimentCellPicker(spec, l23, branchProbes) {
           : "Every usable cell is included. Filters help you find stimulus targets.";
       const checkbox = (cell, role, set, disabled) =>
         `<input type="checkbox" data-group="${role}" data-root="${cell.id}"
-          aria-label="${role === "branches" ? "Record branches for" : role === "stimulate" ? "Stimulate" : "Simulate"} ${cell.id}"
+          aria-label="${role === "branches" ? "Record cell skeleton for" : role === "stimulate" ? "Stimulate" : "Simulate"} ${cell.id}"
           ${set.has(cell.id) ? "checked" : ""} ${disabled ? "disabled" : ""}>`;
       $("#selections").innerHTML =
         visible
@@ -1713,20 +1764,21 @@ async function experiment(token) {
   if (!inventory.some((model) => model.id === spec.model))
     spec.model = inventory[0].id;
   const model = inventory.find((entry) => entry.id === spec.model);
-  const branchProbes = !l23 && !model.point_model;
+  const branchProbes = !l23 && model.branch_voltage;
+  const videoSupported = !l23 && model.propagation_video;
   const singleThread = model.runtime === "lif";
   const availableSweepFields = sweepFields.filter(([key]) => {
-    if (key === "threads") return !singleThread && state.catalog.max_threads > 1;
-    if (key === "compartments_per_cell") return !model.point_model;
+    if (key === "threads") return false; // Still display thread counts on historical sweeps.
+    if (key === "compartments_per_cell") return model.target_compartments;
     if (key === "onset" || key === "pulse") return !l23;
     return true;
   });
   const requestSpec = () => ({
     ...spec,
     branches: branchProbes ? spec.branches : [],
-    propagation_video: branchProbes && Boolean(spec.propagation_video),
+    propagation_video: videoSupported && Boolean(spec.propagation_video),
     threads: singleThread ? 1 : spec.threads,
-    compartments_per_cell: model.point_model
+    compartments_per_cell: !model.target_compartments
       ? null
       : spec.compartments_per_cell,
   });
@@ -1782,7 +1834,7 @@ async function experiment(token) {
       ${l23 ? "" : parameter("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, 0.025) + parameter("pulse", "Pulse width (ms)", spec.pulse, 0.025, 1000, 0.025)}
       ${parameter("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
       ${
-        model.point_model
+        !model.target_compartments
           ? ""
           : parameter("compartments_per_cell", "Target compartments per cell", spec.compartments_per_cell, 1, 2147483647, 1, {
               optional: true, note: '<small id="compartment-note" class="notice">Native counts vary by cell.</small>',
@@ -1814,7 +1866,7 @@ async function experiment(token) {
       "Execution",
       `<div class="panel-body"><span class="pill ok">${state.catalog.scheduler === "slurm" ? "Slurm" : "Local queue"}</span>
     <p class="notice">The run saves its exact cell IDs, settings, and source data hashes.</p>
-    ${branchProbes ? `<label class="propagation-option"><input id="f-propagation-video" type="checkbox" ${spec.propagation_video ? "checked" : ""} aria-describedby="propagation-hint"> Generate propagation video</label>
+    ${videoSupported ? `<label class="propagation-option"><input id="f-propagation-video" type="checkbox" ${spec.propagation_video ? "checked" : ""} aria-describedby="propagation-hint"> Generate propagation video</label>
       <p id="propagation-hint" class="notice">Shows gray soma markers and absolute membrane potential along every simulated skeleton. Branch color blends from blue through green to yellow as voltage rises from −80 to +52 mV. Rendering adds time to each run.</p>` : ""}</div>`,
     )}</div></form>`;
   const videoOption = $("#f-propagation-video");
@@ -1841,7 +1893,7 @@ async function experiment(token) {
     "amplitude",
     "weight",
     "threads",
-    ...(model.point_model ? [] : ["compartments_per_cell"]),
+    ...(model.target_compartments ? ["compartments_per_cell"] : []),
     ...(l23 ? [] : ["onset", "pulse"]),
   ];
   const selectedIds = $("#review-cells");
@@ -1874,7 +1926,7 @@ async function experiment(token) {
     $("#review-ids").innerHTML = [
       ["simulate", "Simulated cells"],
       ["stimulate", "Stimulus targets"],
-      ...(branchProbes ? [["branches", "Branch probes"]] : []),
+      ...(branchProbes ? [["branches", "Cell skeleton recordings"]] : []),
     ]
       .map(
         ([key, label]) => `<label>${label} · ${fmt(spec[key].length)}
@@ -1957,7 +2009,7 @@ async function experiment(token) {
     $("#form-error").hidden = true;
     $("#preview").innerHTML =
       `<div class="stats"><div><strong>${fmt(spec.simulate.length)}</strong><span>Simulate</span></div>
-      <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div>${branchProbes ? `<div><strong>${fmt(spec.branches.length)}</strong><span>Branch probes</span></div>` : ""}</div>`;
+      <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div>${branchProbes ? `<div><strong>${fmt(spec.branches.length)}</strong><span>Cell skeleton recordings</span></div>` : ""}</div>`;
     clearTimeout(estimateTimer);
     if (picker.needsApply()) {
       $("#cut").textContent = "Apply the filtered group before launching.";
@@ -2870,7 +2922,7 @@ function connectVideoPlayback(player, video, cells, dt, token, get, display) {
   const scrub = $("#scrub");
   const speed = $("#speed");
   const status = $("#replay-video-status");
-  const blockSize = clamp(Math.floor(75000 / cells), 2, 24);
+  const blockSize = clamp(Math.floor(75000 / cells), 1, 24);
   const stride = Math.max(1, Math.round((times[1] - times[0]) / dt));
   const blocks = new Map();
   let wanted = -1;
@@ -3040,15 +3092,18 @@ function connectPlayback(primaryId, info, token, afterDraw) {
   };
   async function get(t, count = 1, step = 1) {
     const query = new URLSearchParams({ t, count, step });
+    if (info.branch_segments) query.set("branches", "all");
     const result = await api(resultUrl(primaryId, "frames") + "?" + query);
     return result.times.map((time, i) => ({
       time,
       soma: result.soma[i],
+      branch: result.branch?.[i],
       recentSpikes: new Set(result.recent_spikes[i]),
     }));
   }
+  const frameWidth = info.ids.length + (info.branch_segments || 0);
   if (player && info.propagation_video) {
-    connectVideoPlayback(player, info.propagation_video, info.ids.length, dt, token, get, display);
+    connectVideoPlayback(player, info.propagation_video, frameWidth, dt, token, get, display);
     return;
   }
   async function seek(t) {
@@ -3094,7 +3149,7 @@ function connectPlayback(primaryId, info, token, afterDraw) {
       if (!clip.length && !fetching) {
         fetching = true;
         try {
-          const frames = await get(state.time + step * dt * 0.995, 32, step);
+          const frames = await get(state.time + step * dt * 0.995, clamp(Math.floor(75000 / frameWidth), 1, 32), step);
           if (token === epoch && session === playback) clip = frames;
         } catch (error) {
           if (token !== epoch || session !== playback) return;
@@ -3168,7 +3223,7 @@ function replaySetup(run, info, summary, datasetName) {
     ["Integration step", number(summary?.dt_ms ?? run?.dt_ms, "ms")],
     ["Recording interval", number(summary?.record_interval_ms ?? summary?.record_dt_ms ?? run?.record_interval_ms, "ms")],
     ["Recording samples", count(info.samples)],
-    ["Branch probe neuron IDs", list(info.branches)],
+    ["Recorded cell skeleton IDs", list(info.branches)],
     ["Temperature", number(summary?.temperature_c ?? summary?.point_model_parameters?.temperature_c, "°C")],
     ["Initial voltage", number(summary?.v_init_mv ?? summary?.point_model_parameters?.initial_voltage_mv, "mV")],
   ]) + section("Execution", [
@@ -3213,11 +3268,15 @@ async function replay(token) {
   }
   state.replaySeen = id;
   const root = selected();
-  const [detail, trace] = await Promise.all([
+  const [detail, trace, probePoints] = await Promise.all([
     api(cellUrl(root)),
     api(resultUrl(id, "trace") + "?cell=" + root + "&full=1"),
+    info.branch_segments && replayProbes?.id !== id
+      ? api(resultUrl(id, "geometry") + "?branches=all") : null,
   ]);
   if (token !== epoch) return;
+  if (probePoints) replayProbes = {id, points: probePoints, roots: info.branches};
+  if (!info.branch_segments) replayProbes = null;
   state.detail = detail;
   state.frame = null;
   state.voltageIndex = Object.fromEntries(
@@ -3276,7 +3335,7 @@ async function replay(token) {
       <div class="pillrow"><span class="pill ${trace.recorded ? "ok" : "warn"}">${trace.recorded ? "Soma recorded" : "Soma unavailable"}</span></div>
       <p class="notice">${trace.recorded ? `${fmt(trace.spikes.length)} recorded spikes · ${fmt(info.samples)} time samples` : "This cell has no voltage trace in the selected run."}</p>
       <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Summary JSON")}
-      ${info.branches.length ? link("branch_recordings.npz", "Branch NPZ") : ""}
+      ${info.branches.length ? link("branch_recordings.npz", "Cell skeleton recording (NPZ)") : ""}
       ${video ? link("propagation.mp4", "Download MP4") : ""}
       ${state.runList.some((job) => job.id === id) ? link("manifest.json", "Experiment manifest") : ""}</div></div>`,
       )}${cellPanel()}`,
@@ -3496,6 +3555,7 @@ function catalogTabs(category) {
 function connectCatalogTabs() {
   page.querySelectorAll("[data-catalog-tab]").forEach((tab) => {
     tab.onclick = () => {
+      state.catalogRegister = false;
       state.catalogTab = tab.dataset.catalogTab;
       state.catalogEdit = null;
       state.catalogParent = null;
@@ -3507,25 +3567,56 @@ function connectCatalogTabs() {
 function runtimeDetails(runtime) {
   if (!runtime)
     return '<p class="notice">The runtime is absent from this host’s configuration.</p>';
-  const source = runtime.sources.length
-    ? `<label class="runtime-source-label">Source file
-    <select id="runtime-source">${options(
-      runtime.sources.map((file) => [file, file]),
-      runtime.sources[0],
-    )}</select>
-    </label><pre id="runtime-code" class="log runtime-code" tabindex="0" aria-label="Model source code"></pre>`
-    : '<p class="notice">This runtime has no available source files.</p>';
-  return `<dl class="runtime-facts">
-    <dt>Entrypoint</dt><dd>${esc(runtime.entrypoint)}</dd>
+  const steps = runtime.launch_steps;
+  const selected = steps.find(step => step.file.endsWith(".sbatch") && step.available)
+    || steps.find(step => step.available);
+  const stepKey = step => step.scope + "/" + step.file;
+  const source = `<h3 class="catalog-subhead">How this model runs</h3><p>Studio calls <code>simulate(run)</code> in <code>${esc(runtime.entrypoint)}</code>.</p>
+    <ol class="catalog-launch">${steps.map(step => `<li><button type="button" data-launch-source="${esc(stepKey(step))}" ${step.available ? "" : "disabled"} aria-pressed="${step === selected}"><strong>${esc(step.label)}</strong><code>${esc(step.file)}</code></button><p>${esc(step.description)}</p></li>`).join("")}</ol>
+    <label class="runtime-source-label">View source<select id="runtime-source">
+      <optgroup label="Launch scripts">${options(steps.filter(s=>s.available).map(s=>[stepKey(s),s.file]), selected && stepKey(selected))}</optgroup>
+      <optgroup label="Model and mechanism files">${options(runtime.sources.filter(f=>!steps.some(step=>step.scope === "model" && step.file === f)).map(f=>["model/"+f,f]), "")}</optgroup>
+    </select></label><pre id="runtime-code" class="log runtime-code" tabindex="0" aria-label="Selected source file"></pre>`;
+  return `${source}<details class="catalog-install"><summary>Installation details</summary><dl class="runtime-facts">
     <dt>Runtime folder</dt><dd class="mono">${esc(runtime.folder)}</dd>
     <dt>Python</dt><dd class="mono">${esc(runtime.python)}</dd>
-    ${
-      runtime.built_in
-        ? ""
-        : `<dt>Mechanisms</dt><dd>${fmt(runtime.mechanism_count)} MOD files</dd>
-    <dt>Compiled library</dt><dd class="mono">${esc(runtime.libraries.join(", ") || "Unavailable")}</dd>`
-    }
-  </dl>${source}`;
+    <dt>Mechanisms</dt><dd>${fmt(runtime.mechanism_count)} MOD files</dd>
+    <dt>Compiled libraries</dt><dd class="mono">${esc(runtime.libraries.join(", ") || "None listed")}</dd>
+  </dl></details>`;
+}
+
+function highlightCatalogSource(file, source) {
+  const ext = file.split(".").pop().toLowerCase();
+  const shell = ["sh", "bash", "sbatch"].includes(ext);
+  const python = ext === "py";
+  const mechanism = ext === "mod";
+  const hoc = ext === "hoc";
+  if (!(shell || python || mechanism || hoc || ext === "json")) return esc(source);
+
+  const rules = [];
+  if (shell) rules.push(["directive", /^#![^\n]*|^#SBATCH\b/]);
+  if (python || shell) rules.push(["comment", /#[^\n]*/]);
+  if (mechanism) rules.push(["comment", /\bCOMMENT\b[\s\S]*?(?:\bENDCOMMENT\b|(?![\s\S]))|:[^\n]*/]);
+  if (hoc || mechanism) rules.push(["comment", /\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|\/\/[^\n]*/]);
+  if (python) rules.push(["docstring", /"""[\s\S]*?"""|'''[\s\S]*?'''/]);
+  rules.push(["string", /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/]);
+  if (shell) rules.push(["variable", /\$\{[^}\n]*\}|\$(?:[A-Za-z_]\w*|[0-9@?#])/]);
+  const keywords = python ? "and as assert async await break case class continue def del elif else except False finally for from global if import in is lambda match None nonlocal not or pass raise return True try while with yield"
+    : shell ? "case do done elif else esac exit export fi for function if in local set srun sbatch then trap while"
+    : hoc ? "access begintemplate break connect create double else endtemplate external for forall forsec func if insert local localobj new objref obfunc proc public return strdef while"
+    : mechanism ? "ASSIGNED BREAKPOINT BY CONSTANT CONDUCTANCE CONSERVE DERIVATIVE ENDCOMMENT ENDVERBATIM FUNCTION INITIAL KINETIC LOCAL METHOD NEURON NONSPECIFIC_CURRENT PARAMETER POINT_PROCESS PROCEDURE RANGE READ SOLVE STATE SUFFIX TABLE TITLE UNITS USEION VERBATIM WRITE FROM TO SOLVEFOR GLOBAL THREADSAFE if else"
+    : "true false null";
+  rules.push(["keyword", new RegExp("\\b(?:" + keywords.split(" ").join("|") + ")\\b")]);
+  rules.push(["number", /(?:\b\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/]);
+  const pattern = new RegExp(rules.map(([name, re]) => "(?<" + name + ">" + re.source + ")").join("|"), "gm");
+  const output = [];
+  let end = 0;
+  for (const match of source.matchAll(pattern)) {
+    const kind = Object.keys(match.groups).find(key => match.groups[key] !== undefined);
+    output.push(esc(source.slice(end, match.index)), '<span class="syntax-' + kind + '">' + esc(match[0]) + '</span>');
+    end = match.index + match[0].length;
+  }
+  return output.join("") + esc(source.slice(end));
 }
 
 function connectRuntimeSource(runtime, token) {
@@ -3537,19 +3628,33 @@ function connectRuntimeSource(runtime, token) {
     const request = ++sequence;
     box.textContent = "Loading source…";
     try {
-      const query = new URLSearchParams({ file: picker.value });
+      const split = picker.value.indexOf("/");
+      const query = new URLSearchParams({ scope: picker.value.slice(0, split), file: picker.value.slice(split + 1) });
+      page.querySelectorAll("[data-launch-source]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.launchSource === picker.value)));
       const result = await api(
         `/api/catalog/runtimes/${encodeURIComponent(runtime.id)}/source?${query}`,
       );
       if (token === epoch && request === sequence)
-        box.textContent = result.source;
+        box.innerHTML = highlightCatalogSource(query.get("file"), result.source);
     } catch (error) {
       if (token === epoch && request === sequence)
         box.textContent = error.message;
     }
   }
+  page.querySelectorAll("[data-launch-source]").forEach(b => b.onclick = () => {
+    picker.value = b.dataset.launchSource;
+    loadSource();
+  });
   picker.onchange = loadSource;
   loadSource();
+}
+
+function catalogSelectModel(id) {
+  state.catalogTab = "models";
+  state.catalogEdit = id;
+  state.catalogParent = null;
+  state.catalogRegister = false;
+  render();
 }
 
 function runtimeCatalog(inventory, token) {
@@ -3557,9 +3662,10 @@ function runtimeCatalog(inventory, token) {
   const selected =
     runtimes.find((runtime) => runtime.id === state.catalogRuntime) ||
     runtimes[0];
+  const linked = inventory.models.filter(model => model.runtime === selected?.id);
   const entries = runtimes
     .map(
-      (runtime) => `<div class="catalog-item">
+      (runtime) => `<div class="catalog-item" data-selected="${runtime.id === selected?.id}">
     <div class="catalog-entry"><strong>${esc(runtime.name)}</strong><p>${esc(runtime.entrypoint)}${runtime.built_in ? "" : ` · ${fmt(runtime.mechanism_count)} MOD files`}</p></div>
     <span class="pill ${runtime.available ? "ok" : "warn"}">${runtime.available ? "Ready" : "Unavailable"}</span>
     ${button("Inspect", `data-runtime="${esc(runtime.id)}" aria-pressed="${selected?.id === runtime.id}"`, "small")}</div>`,
@@ -3568,11 +3674,11 @@ function runtimeCatalog(inventory, token) {
   page.innerHTML =
     header(
       "Catalog",
-      "Inspect the model runtimes installed on the compute host",
+      "A runtime is the installed code used to execute one or more model revisions.",
     ) +
     catalogTabs("runtimes") +
     `<div class="catalog-layout">${panel("Installed runtimes", entries || '<div class="empty">No runtimes configured.</div>')}
-      ${panel(selected ? esc(selected.name) : "Runtime", `<div class="panel-body">${runtimeDetails(selected)}</div>`)}</div>`;
+      ${panel(selected ? esc(selected.name) : "Runtime", `<div class="panel-body"><h3 class="catalog-subhead">Model revisions using this runtime</h3><div class="actions">${linked.map(m=>button(esc(m.name+" · "+m.revision), `data-linked-model="${esc(m.id)}"`, "small")).join("") || "No model revisions registered."}</div>${runtimeDetails(selected)}</div>`)}</div>`;
   connectCatalogTabs();
   page.querySelectorAll("[data-runtime]").forEach((element) => {
     element.onclick = () => {
@@ -3580,6 +3686,7 @@ function runtimeCatalog(inventory, token) {
       render();
     };
   });
+  page.querySelectorAll("[data-linked-model]").forEach(b=>b.onclick=()=>catalogSelectModel(b.dataset.linkedModel));
   connectRuntimeSource(selected, token);
 }
 
@@ -3611,7 +3718,8 @@ async function catalog(token) {
   const isDataset = category === "datasets";
   const singular = isDataset ? "dataset" : "model";
   const entries = inventory[category].filter((entry) => !isDataset || !entry.hidden);
-  const editing = entries.find((entry) => entry.id === state.catalogEdit);
+  const editing = entries.find((entry) => entry.id === state.catalogEdit)
+    || (!state.catalogParent && !state.catalogRegister && (entries.find(entry => !entry.archived) || entries[0]));
   const parent = isDataset
     ? null
     : entries.find((entry) => entry.id === state.catalogParent);
@@ -3663,31 +3771,35 @@ async function catalog(token) {
     <label class="wide">Notes<textarea name="notes" maxlength="2000" rows="3" placeholder="Source, preparation, or model assumptions">${esc(current?.notes)}</textarea></label>`;
   const rows = entries
     .map(
-      (entry) => `<div class="catalog-item">
+      (entry) => `<div class="catalog-item" data-selected="${entry.id === editing?.id}">
     <div class="catalog-entry"><strong>${esc(entry.name)}</strong>
       <p>${esc(entry.revision)} · ${esc(labelFor(entry))}</p>
       ${isDataset ? `<p>${esc(datasetSizeLabel(entry.size))}</p>` : ""}
-      ${entry.notes ? `<p>${esc(entry.notes)}</p>` : ""}
+
     </div>
     <span class="pill ${entry.archived || entry.available === false ? "warn" : "ok"}">${entry.archived ? "Archived" : entry.available === false ? "Runtime unavailable" : "Active"}</span>
-    <div class="row">${button(isDataset ? "Edit" : "Inspect", `data-catalog-edit="${entry.id}"`, "small")}
-      ${button(entry.archived ? "Restore" : "Archive", `data-catalog-archive="${entry.id}"`, "small")}</div></div>`,
+    <div class="row">${button("Inspect", `data-catalog-edit="${entry.id}"`, "small")}
+      </div></div>`,
     )
     .join("");
   page.innerHTML =
-    header("Catalog", "Manage dataset revisions and model entries") +
+    header("Catalog", isDataset ? "Choose the cells and connectivity available to an experiment." : "A model revision pairs an installed runtime with a saved set of parameters.") +
     catalogTabs(category) +
     `<div class="catalog-layout">
-      ${panel(isDataset ? "Dataset revisions" : "Model entries", rows || '<div class="empty">Nothing registered yet.</div>')}
+      ${panel(isDataset ? "Dataset revisions" : "Model revisions", rows || '<div class="empty">Nothing registered yet.</div>', button("Register " + singular, 'id="catalog-register"', "small"))}
       ${panel(
         editing
-          ? isDataset
-            ? "Edit dataset"
-            : "Inspect model"
+          ? esc(editing.name)
           : parent
             ? "New model revision"
             : "Register " + singular,
-        `<form id="catalog-form" class="panel-body catalog-form">
+        `${editing ? `<div class="panel-body"><div class="catalog-selection"><strong>${esc(editing.revision)}</strong> · ${esc(labelFor(editing))}</div>
+        ${editing.notes ? `<p>${esc(editing.notes)}</p>` : ""}
+        ${isDataset ? `<p>${esc(datasetSizeLabel(editing.size))}</p><code>${esc(editing.path)}</code>` : button("Inspect installed runtime", 'id="catalog-open-runtime"', "small")}
+        <div class="actions">${!isDataset && runtime?.available ? button("Create revision", 'id="catalog-revision"', "small") : ""}
+        ${button(editing.archived ? "Restore" : "Archive", `data-catalog-archive="${esc(editing.id)}"`, "small")}</div>
+        ${isDataset ? "" : runtimeDetails(runtime)}</div><details class="catalog-install"><summary>${isDataset ? "Edit dataset details" : "Metadata and model parameters"}</summary>` : ""}
+        <form id="catalog-form" class="panel-body catalog-form">
         ${parent ? `<p class="notice wide">Based on ${esc(parent.name)} · ${esc(parent.revision)}</p>` : ""}
         ${fields}
         ${
@@ -3702,11 +3814,11 @@ async function catalog(token) {
         ${!editing && isDataset && inventory.dataset_roots.length ? `<details class="wide"><summary>Configured dataset roots</summary><ul>${inventory.dataset_roots.map((root) => `<li class="mono">${esc(root)}</li>`).join("")}</ul></details>` : ""}
         <p class="error wide" id="catalog-error" hidden></p>
         <div class="actions wide">${button(editing ? (isDataset ? "Save changes" : "Save metadata") : parent ? "Save new revision" : "Register " + singular, 'type="submit" id="catalog-save"', "primary")}
-          ${editing && !isDataset && runtime?.available ? button("Create revision", 'type="button" id="catalog-revision"') : ""}
-          ${editing || parent ? button("Cancel", 'type="button" id="catalog-reset"') : ""}</div>
-      </form>`,
+
+          ${!editing ? button("Cancel", 'type="button" id="catalog-reset"') : ""}</div>
+      </form>${editing ? "</details>" : ""}`,
       )}
-    </div>${editing && !isDataset ? `<div class="catalog-runtime-detail">${panel("Runtime source", `<div class="panel-body">${runtimeDetails(runtime)}</div>`)}</div>` : ""}`;
+    </div>`;
 
   if (!isDataset) {
     const selector = $('#catalog-form select[name="runtime"]');
@@ -3733,12 +3845,23 @@ async function catalog(token) {
     state.detail = null;
     state.catalogEdit = null;
     state.catalogParent = null;
+    state.catalogRegister = false;
     toast(message);
     await render();
   }
 
   connectCatalogTabs();
   connectRuntimeSource(runtime, token);
+  $("#catalog-register").onclick = () => {
+    state.catalogRegister = true;
+    state.catalogEdit = state.catalogParent = null;
+    render();
+  };
+  if ($("#catalog-open-runtime")) $("#catalog-open-runtime").onclick = () => {
+    state.catalogTab = "runtimes";
+    state.catalogRuntime = runtime?.id;
+    render();
+  };
   if ($("#catalog-revision"))
     $("#catalog-revision").onclick = () => {
       state.catalogParent = editing.id;
@@ -3774,6 +3897,7 @@ async function catalog(token) {
   });
   if ($("#catalog-reset"))
     $("#catalog-reset").onclick = () => {
+      state.catalogRegister = false;
       state.catalogEdit = null;
       state.catalogParent = null;
       render();

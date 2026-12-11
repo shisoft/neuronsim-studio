@@ -1,0 +1,41 @@
+--- a/neuronsim/cell.py
++++ b/neuronsim/cell.py
+@@ -21,16 +21,7 @@
+         self.path = Path(path)
+         self.cell_id = self.path.stem
+         self.instance = next(self._instances)
+-        rows, _, _ = load_swc(self.path)
+-        if not set(rows[:, 1]).issubset({1, 2, 3, 4}):
+-            raise ValueError(f"Unsupported SWC section types in {self.path}")
+-        self.swc_nodes = len(rows)
+-
+-        # Import3D constructs connected cable sections from the recorded tree.
+-        reader = h.Import3d_SWC_read()
+-        reader.input(str(self.path))
+-        importer = h.Import3d_GUI(reader, False)
+-        importer.instantiate(self)
++        self.import_morphology()
+         self.sections = list(self.all)
+         if not getattr(self, "soma", None):
+             raise ValueError(f"No soma in {self.path}")
+@@ -89,6 +80,20 @@
+                 self.segments.append(segment)
+         self.segment_xyz_um = np.asarray(coordinates)
+ 
++    def import_morphology(self):
++        from neuron import h
++
++        rows, _, _ = load_swc(self.path)
++        if not set(rows[:, 1]).issubset({1, 2, 3, 4}):
++            raise ValueError(f"Unsupported SWC section types in {self.path}")
++        self.swc_nodes = len(rows)
++
++        # Import3D constructs connected cable sections from the recorded tree.
++        reader = h.Import3d_SWC_read()
++        reader.input(str(self.path))
++        importer = h.Import3d_GUI(reader, False)
++        importer.instantiate(self)
++
+     def __str__(self):
+         # Upstream distribute() executes HOC containing this object's identifier.
+         identifier = re.sub(r"\W", "_", self.cell_id)

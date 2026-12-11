@@ -17,7 +17,7 @@ else:
 
 
 class VoltageCapture:
-    def __init__(self, h, pc, cells, recording, protocol, settings, work, count):
+    def __init__(self, h, pc, cells, recording, protocol, settings, work, count, renderer, threads):
         self.h, self.pc = h, pc
         self.cells, self.roots = cells, recording.ordered
         interval = settings.dt_ms * settings.record_stride
@@ -28,6 +28,7 @@ class VoltageCapture:
             indices.append(last)
         self.times = [i * interval for i in indices]
         self.work, self.count = work, count
+        self.renderer, self.threads = renderer, threads
         self.captured = 0
         self.samples = None
         self.soma_rows = {}
@@ -41,8 +42,25 @@ class VoltageCapture:
             raise RuntimeError(f"Propagation video needs {required / 2**30:.1f} GiB of scratch space")
         self.pointers = self.h.PtrVector(self.count)
         self.buffer = self.h.Vector(self.count)
-        self.soma_rows = native.bind_sections(self.work / "sections.bin", self.roots,
-                                              self.cells.section_names, self.pointers, self.count)
+        def bind(path):
+            return native.bind_sections(path, self.roots, self.cells.section_names,
+                                        self.pointers, self.count)
+
+        if self.threads == 1:
+            self.soma_rows = bind(self.work / "sections.bin")
+        else:
+            # Only the simulator touches live voltage pointers. The bounded OS pipe
+            # feeds immutable vertex snapshots to Rust as subsequent cells are bound.
+            print(f"Preparing video geometry with {self.threads} allocated CPUs", flush=True)
+            command = [self.renderer, "--prepare", str(self.count),
+                       self.work / "projected.bin", str(self.threads - 1)]
+            with subprocess.Popen(command, stdin=subprocess.PIPE) as worker:
+                try:
+                    self.soma_rows = bind(Path(f"/proc/self/fd/{worker.stdin.fileno()}"))
+                finally:
+                    worker.stdin.close()
+                if worker.wait() != 0:
+                    raise RuntimeError("Rust video geometry preparation failed")
         self.samples = native.CaptureStream(self.work / "voltage.f32", self.count, len(self.times))
 
     def psolve(self, stop):
@@ -83,7 +101,8 @@ def install(simulation, output, settings):
         try:
             with TemporaryDirectory(prefix=".video-", dir=output) as scratch:
                 work = Path(scratch)
-                capture = VoltageCapture(h, pc, cells, recording, protocol, settings, work, shared["segments"])
+                capture = VoltageCapture(h, pc, cells, recording, protocol, settings, work, shared["segments"],
+                                         renderer, shared["threads"])
                 try:
                     run(h, capture, protocol, folder, shared, column, cells, contacts,
                         partition, clamps, recording, branches, first)
@@ -99,7 +118,8 @@ def install(simulation, output, settings):
                                 targets=list(protocol.cells), onset=protocol.onset_ms, pulse=protocol.pulse_ms)
                 (work / "capture.json").write_text(json.dumps(manifest, allow_nan=False))
                 print("Studio stage: rendering", flush=True)
-                subprocess.run([renderer, work, folder / protocol.label], env=env, check=True)
+                subprocess.run([renderer, work, folder / protocol.label, str(shared["threads"])],
+                               env=env, check=True)
         finally:
             signal.signal(signal.SIGTERM, old_signal)
 

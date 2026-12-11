@@ -1,0 +1,173 @@
+"""Adapter for reconstructed-cell runs, including existing profile launchers."""
+from dataclasses import replace
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+
+if __package__:
+    from .cell_import import parallel_import
+    from . import hh_morphology
+    from .model_parameters import apply_overrides
+else:
+    from cell_import import parallel_import
+    import hh_morphology
+    from model_parameters import apply_overrides
+
+
+def allocate_compartments(sections, target):
+    """Allocate extra pairs by cable length, keeping one odd nseg per section."""
+    count = len(sections)
+    pairs = max(0, (target - count) // 2)
+    lengths = [section.L for section in sections]
+    length = sum(lengths)
+    share = [pairs * value / length for value in lengths] if length > 0 else [pairs / count] * count
+    assigned = [int(value) for value in share]
+    remainders = sorted(range(count), key=lambda i: share[i] - assigned[i], reverse=True)
+    for index in remainders[:pairs - sum(assigned)]:
+        assigned[index] += 1
+    for section, extra in zip(sections, assigned, strict=True):
+        section.nseg = 1 + 2 * extra
+    return sum(section.nseg for section in sections)
+
+
+def simulate(run):
+    manifest, output, threads = run.manifest, run.output, run.threads
+    spec, runtime, overrides = run.experiment, run.runtime, run.overrides
+    worker_io = run.io
+    engine, source = Path(manifest["engine"]), Path(manifest["data"])
+    roots = set(spec["simulate"])
+    compartment_target = spec.get("compartments_per_cell")
+    from neuronsim import config, network, simulation
+
+    preset = config.PARAMETERS
+    custom = None
+    load_model = network.load_published_model
+    is_hh_morphology = runtime == hh_morphology.RUNTIME
+    if is_hh_morphology:
+        def load_model(h, neuron):
+            return hh_morphology.load_profile(h, neuron, overrides)
+
+        preset = replace(preset, temperature_c=hh_morphology.PARAMETERS["temperature_c"])
+        simulation.PROFILE = hh_morphology.SOURCE
+    elif runtime != "published":
+        profile_path = Path(manifest.get("model_profile") or manifest["custom_launcher"])
+        custom_dir = profile_path.parent
+        sys.path.insert(0, str(custom_dir))
+        original = custom_dir / "original_mods"
+        if original.is_dir():
+            os.environ["NEURONSIM_ORIGINAL_MODS"] = str(original)
+        loader = importlib.util.spec_from_file_location("studio_custom_model", profile_path)
+        custom = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(custom)
+        load_model = custom.load_custom_model
+        simulation.PROFILE = profile_path.with_name("cell_no_field.py")
+
+    compartments = {}
+    if overrides or compartment_target is not None:
+        def load_with_options(h, neuron):
+            source_manifest, base_profile = load_model(h, neuron)
+
+            class Profile:
+                def biophys(self, cell):
+                    if compartment_target is not None:
+                        compartments[cell.cell_id] = allocate_compartments(cell.sections, compartment_target)
+                        h.distance(0, 0.5, sec=cell.soma[0])
+                    base_profile.biophys(cell)
+                    if not is_hh_morphology:
+                        apply_overrides(h, cell, overrides)
+
+            return source_manifest, Profile()
+
+        network.load_published_model = simulation.load_published_model = load_with_options
+    elif custom or is_hh_morphology:
+        network.load_published_model = simulation.load_published_model = load_model
+
+    kind = manifest.get("dataset_kind", spec["dataset"])
+    if kind in {"l23", "cortical-archive"}:
+        import run_l23
+
+        run_l23.ROOT = engine
+        inputs = output / "_inputs"
+        def choose(valid, _contacts, _limit):
+            if valid != roots:
+                raise RuntimeError("Resolved archive selection contains unusable cells")
+            target, = spec["stimulate"]
+            print("Studio stage: building", flush=True)
+            return [target, *sorted(valid - {target})]
+
+        run_l23.choose_cells = choose
+        sys.argv = [str(engine / "tools/run_l23.py"), "--original-family", "--data", str(inputs),
+                    "--output", str(output / "long_protocol"), "--threads", str(threads),
+                    "--duration", str(spec["duration"]), "--amplitude", str(spec["amplitude"]),
+                    "--synaptic-weight", str(spec["weight"]), "--max-cells", "0"]
+        if kind == "cortical-archive":
+            sys.argv.extend(("--cell-classes", str(inputs / "cells.csv")))
+        prepared = json.loads((inputs / "selection.json").read_text())
+        archive = kind == "cortical-archive"
+        original = manifest["input_sha256"]
+        hashes = {"L23_all.csv": original["contacts.csv" if archive else "L23_all.csv"]}
+        if archive:
+            hashes["cells.csv"] = original["cells.csv"]
+        for root in roots:
+            hashes[f"SWC_L23/{root}.swc"] = original[f"{'swc' if archive else 'SWC_L23'}/{root}.swc"]
+        prepared["source_hashes"] = hashes
+        target, = spec["stimulate"]
+        paths = [inputs / "SWC_L23" / f"{root}.swc" for root in [target, *sorted(roots - {target})]]
+        with parallel_import(paths, threads):
+            run_l23.main(worker_io=worker_io, prepared=prepared)
+    else:
+        from neuronsim.cli import parse_args
+
+        inputs = output / "_inputs"
+        stimulus = inputs / "stimulus.json"
+        branch = inputs / "branch_roots.json"
+        settings = replace(preset, contact_conductance_us=spec["weight"])
+        network.PARAMETERS = simulation.PARAMETERS = settings
+        if spec.get("propagation_video"):
+            if __package__:
+                from .propagation_video import install as install_video
+            else:
+                from propagation_video import install as install_video
+            install_video(simulation, output, settings)
+        simulation.make_protocols = lambda _args, cells: [
+            config.Protocol("long_protocol", cells, spec["amplitude"], spec["onset"],
+                            spec["pulse"], spec["duration"])
+        ]
+        args = parse_args(["--data", str(inputs), "--morphologies", str(source / "reconstructions"),
+                           "--output", str(output), "--duration-ms", str(spec["duration"]),
+                           "--threads", str(threads), "--stimulus-reference", str(stimulus),
+                           "--branch-roots", str(branch), "--inhibition"])
+        build = simulation.build_cells
+
+        def build_cells(*args, **kwargs):
+            print("Studio stage: building", flush=True)
+            paths = [source / "reconstructions/swc" / f"{root}.swc" for root in sorted(roots)]
+            with parallel_import(paths, threads):
+                return build(*args, **kwargs)
+
+        simulation.build_cells = build_cells
+        simulation.run(args, recorders=worker_io.recording_types())
+    print("Studio stage: saving", flush=True)
+    if custom:
+        custom.annotate(output)
+    if is_hh_morphology:
+        hh_morphology.annotate(output, overrides)
+    if compartment_target is not None:
+        summary_path = run.results / "summary.json"
+        summary = json.loads(summary_path.read_text())
+        target = manifest["experiment"]["compartments_per_cell"]
+        counts = list(compartments.values())
+        if len(counts) != len(manifest["experiment"]["simulate"]) or sum(counts) != summary["segments"]:
+            raise RuntimeError("Reported compartment counts differ from the solver")
+        summary["discretization"] = "Odd nseg per section, with additional pairs allocated in proportion to section length"
+        if "original_wrapper_discretization" in summary:
+            summary["original_wrapper_discretization"] = False
+        summary["compartment_counts"] = {
+            "target_per_cell": target, "total": sum(counts),
+            "min_per_cell": min(counts), "max_per_cell": max(counts),
+            "cells_above_target": sum(count > target for count in counts),
+        }
+        summary["compartments_by_cell"] = compartments
+        summary_path.write_text(json.dumps(summary, indent=2) + "\n")

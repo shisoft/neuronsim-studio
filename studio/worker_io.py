@@ -19,12 +19,14 @@ def load_native():
 
 
 native = load_native()
+# Each simulation attempt runs in its own process.
+allocated_threads = 1
 
 
 def sampled_vectors(vectors, stride):
     rows = [v.as_numpy() for v in vectors]
     result = np.empty((len(rows), (len(rows[0]) + stride - 1) // stride), dtype=np.float64)
-    native.sample_rows(rows, stride, result)
+    native.sample_rows(rows, stride, result, allocated_threads)
     return result
 
 
@@ -45,7 +47,7 @@ def recording_types():
             times = np.arange(voltage.shape[1]) * (dt_ms * stride)
             events, roots = native.sorted_events(self.spike_times.as_numpy(), self.spike_gids.as_numpy(),
                                                  self.gid_to_root)
-            return times, voltage, np.asarray(events, dtype=float), np.asarray(roots, dtype="U18")
+            return times, voltage, np.asarray(events, dtype=float), np.asarray(roots, dtype=str)
 
         def save(self, destination, times, voltages, event_times, roots):
             save_npz(destination / "recordings.npz", time_ms=times, soma_mv=voltages,
@@ -77,7 +79,7 @@ def recording_types():
 
         def save(self, destination, times, stride=4):
             native.save_branches(destination / "branch_recordings.npz", times,
-                                 [v.as_numpy() for v in self.vectors], stride)
+                                 [v.as_numpy() for v in self.vectors], stride, allocated_threads)
             return {"segments": len(self.vectors), "samples": len(self.vectors) * len(times),
                     "storage_dtype": "float32",
                     "interpretation": "Visualization copies of native voltage recordings, sampled every four fixed steps"}

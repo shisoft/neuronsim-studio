@@ -108,7 +108,7 @@ impl App {
             (false, ["api", "catalog"]) => ok(self.public_catalog()?),
             (false, ["api", "catalog", "manage"]) => ok(self.list_catalog(true)?),
             (false, ["api", "catalog", "runtimes", key, "source"]) => ok(
-                json!({"source":self.source(key,q.get("file").map(String::as_str).unwrap_or(""))?}),
+                json!({"source": if q.get("scope").is_some_and(|scope|scope=="launch") {self.launch_source(key,q.get("file").map(String::as_str).unwrap_or(""))?} else {self.source(key,q.get("file").map(String::as_str).unwrap_or(""))?}}),
             ),
             (true, ["api", "catalog", kind]) => {
                 Ok(Reply::Json(self.change(kind, None, &body)?, 201))

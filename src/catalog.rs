@@ -5,6 +5,9 @@ pub static SCHEMA: LazyLock<V> =
 pub fn point(k: &str) -> bool {
     matches!(k, "hh" | "lif")
 }
+const POINT_ENTRY: &str = "studio/point_models.py";
+const MORPH_ENTRY: &str = "studio/morphology_model.py";
+
 pub fn settings(root: &Path) -> Result<V> {
     if let Some(path) = std::env::var_os("NEURONSIM_STUDIO_CONFIG") {
         return read(path);
@@ -20,7 +23,7 @@ pub fn settings(root: &Path) -> Result<V> {
         .join("Downloads/neuron_10-26-2026-20261027T002512Z-1-001/neuron_10-26-2026");
     Ok(json!({
         "engine": engine,
-        "custom_launcher": custom.join("rerun.py"),
+        "model_runtimes":{"downloaded":{"entrypoint":MORPH_ENTRY,"profile":custom.join("rerun.py")}},
         "state": root.join("outputs/studio"),
         "data": {"minnie":minnie.join("data"),"l23":l23},
         "reference_runs": {"minnie-published":minnie.join("outputs/aberra241165_ei96_1s/long_protocol"),"minnie-downloaded":custom.join("genoa/minnie/long_protocol"),"l23-published":out.join("NeuronSim-l23-current.9iguVDCM/outputs/parallel32_1s"),"l23-downloaded":custom.join("genoa/l23")},
@@ -54,15 +57,17 @@ pub fn init(config: &V, state: &Path) -> Result<(V, V)> {
         "lif",
         "hh-multicompartment",
     ] {
-        let launcher = if k == "downloaded" {
-            if config["custom_launcher"].is_null() {
-                continue;
-            }
-            &config["custom_launcher"]
-        } else {
-            &V::Null
-        };
-        runtimes[k] = json!({"name":names[k],"launcher":launcher});
+        if k == "downloaded"
+            && config["custom_launcher"].is_null()
+            && config["model_runtimes"][k].is_null()
+        {
+            continue;
+        }
+        runtimes[k] =
+            json!({"name":names[k],"entrypoint":if point(k) { POINT_ENTRY } else { MORPH_ENTRY }});
+        if k == "downloaded" {
+            runtimes[k]["profile"] = config["custom_launcher"].clone();
+        }
         let revision = match k {
             "published" => "241165",
             "hh" => "Classic",
@@ -89,10 +94,59 @@ pub fn init(config: &V, state: &Path) -> Result<(V, V)> {
             "archived": false,
         });
     }
+    if !config["model_runtimes"].is_null() && !config["model_runtimes"].is_object() {
+        bail!("model_runtimes must be an object");
+    }
     for (k, v) in config["model_runtimes"].as_object().into_iter().flatten() {
-        if names[k].is_null() && v["launcher"].is_string() {
-            runtimes[k] = v.clone()
+        if !names[k].is_null() && k != "downloaded" {
+            bail!("Cannot replace built-in runtime {k}");
         }
+        let mut runtime = v
+            .as_object()
+            .cloned()
+            .context("runtime must be an object")?;
+        let mut entry = v["entrypoint"].as_str();
+        if entry.is_none() {
+            let launcher = v["launcher"]
+                .as_str()
+                .context("runtime requires an entrypoint")?;
+            entry = Some(match v["interface"].as_str() {
+                Some("python-v1") => launcher,
+                None => {
+                    runtime.insert("profile".into(), json!(launcher));
+                    MORPH_ENTRY
+                }
+                Some(other) => bail!("Unknown runtime interface {other} for {k}"),
+            });
+        }
+        let entry = entry.unwrap();
+        if entry == MORPH_ENTRY {
+            if !v["profile"]
+                .as_str()
+                .or_else(|| runtime.get("profile")?.as_str())
+                .is_some_and(|p| Path::new(p).is_absolute())
+            {
+                bail!("Morphology runtime {k} requires an absolute profile path");
+            }
+        } else if !Path::new(entry).is_absolute()
+            || !entry.ends_with(".py")
+            || runtime.contains_key("profile")
+        {
+            bail!(
+                "Runtime {k} requires an absolute Python entrypoint, or the Studio morphology entrypoint with a profile"
+            );
+        }
+        runtime.remove("launcher");
+        runtime.remove("interface");
+        runtime.insert("entrypoint".into(), json!(entry));
+        runtime.entry("name").or_insert_with(|| {
+            if names[k].is_null() {
+                json!(k)
+            } else {
+                names[k].clone()
+            }
+        });
+        runtimes[k] = V::Object(runtime);
     }
     if state.join("catalog.json").is_file() {
         let disk = read(state.join("catalog.json"))?;
@@ -170,6 +224,14 @@ impl App {
     pub fn engine(&self) -> PathBuf {
         PathBuf::from(s(&self.config["engine"]))
     }
+    pub fn model_supports(&self, key: &str, feature: &str) -> bool {
+        let runtime = &self.runtimes[key];
+        if runtime["entrypoint"] != MORPH_ENTRY && runtime["entrypoint"] != POINT_ENTRY {
+            runtime["capabilities"][feature].as_bool().unwrap_or(false)
+        } else {
+            !point(key)
+        }
+    }
     pub fn files(&self, key: &str) -> Result<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)> {
         if self.runtimes[key].is_null() {
             return missing("Unknown runtime");
@@ -185,10 +247,30 @@ impl App {
             }
             return Ok((root, files, vec![]));
         }
-        let (root, mut files) = if let Some(v) = self.runtimes[key]["launcher"].as_str() {
+        let (root, mut files) = if let Some(v) =
+            self.runtimes[key]["profile"].as_str().or_else(|| {
+                self.runtimes[key]["entrypoint"]
+                    .as_str()
+                    .filter(|p| Path::new(p).is_absolute())
+            }) {
             let p = PathBuf::from(v);
             let r = p.parent().context("invalid launcher")?.to_path_buf();
-            (r.clone(), vec![p, r.join("cell_no_field.py")])
+            if self.runtimes[key]["entrypoint"] != MORPH_ENTRY {
+                let mut files = vec![p];
+                for source in strings(&self.runtimes[key]["sources"]) {
+                    let path = Path::new(source);
+                    if !path
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                    {
+                        bail!("Model sources must be relative to the launcher's directory");
+                    }
+                    files.push(r.join(path));
+                }
+                (r, files)
+            } else {
+                (r.clone(), vec![p, r.join("cell_no_field.py")])
+            }
         } else {
             let r = self.engine().join("vendor/aberra2018");
             (
@@ -212,9 +294,46 @@ impl App {
     pub fn available(&self, key: &str) -> bool {
         self.engine().join(".venv/bin/python").is_file()
             && self.files(key).is_ok_and(|(_, f, l)| {
-                (!l.is_empty() || !SCHEMA["builtins"][key].is_null())
+                (!l.is_empty()
+                    || !SCHEMA["builtins"][key].is_null()
+                    || self.runtimes[key]["entrypoint"] != MORPH_ENTRY)
                     && f.iter().all(|p| p.is_file())
             })
+    }
+    fn launch_files(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+        let mut steps = Vec::new();
+        if self.config["scheduler"] == "slurm" {
+            steps.push((
+                "Submit job",
+                "tools/slurm/jobs.py",
+                "Submits the Studio job to the configured Slurm partition.",
+            ));
+            steps.push((
+                "Slurm batch script",
+                "tools/slurm/neuronsim.sbatch",
+                "Runs the Python worker with srun and publishes the completed recordings.",
+            ));
+        }
+        steps.push((
+            "Studio worker",
+            "studio/engine.py",
+            "Reads the experiment manifest, prepares inputs and selects the runtime adapter.",
+        ));
+
+        steps
+    }
+    pub fn launch_source(&self, key: &str, file: &str) -> Result<String> {
+        if self.runtimes[key].is_null()
+            || !(self.launch_files().iter().any(|(_, p, _)| *p == file)
+                || (self.runtimes[key]["entrypoint"] == file && Path::new(file).is_relative()))
+        {
+            return missing("Unknown launch script");
+        }
+        let path = self.root.join(file);
+        if !path.is_file() || !path.canonicalize()?.starts_with(self.root.canonicalize()?) {
+            return missing("Launch script unavailable");
+        }
+        Ok(fs::read_to_string(path)?)
     }
     pub fn source(&self, key: &str, name: &str) -> Result<String> {
         let (root, files, _) = self.files(key)?;
@@ -268,7 +387,10 @@ impl App {
                 let k = s(&v["runtime"]);
                 overlay(
                     v.clone(),
-                    &json!({"available":self.available(k),"point_model":point(k)}),
+                    &json!({"available":self.available(k),"point_model":point(k),
+                        "branch_voltage": self.model_supports(k,"branch_voltage"),
+                        "propagation_video": self.model_supports(k,"propagation_video"),
+                        "target_compartments": self.model_supports(k,"target_compartments")}),
                 )
             })
             .collect::<Vec<_>>();
@@ -282,16 +404,28 @@ impl App {
                     .to_string_lossy()
                     .into_owned()
             };
-            let entry = if !b.is_null() {
-                s(&b["solver"])
-            } else if let Some(p) = r["launcher"].as_str() {
-                Path::new(p)
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .unwrap_or("")
+            let entry = s(&r["entrypoint"]);
+            let mut steps: Vec<_> = self
+                .launch_files()
+                .into_iter()
+                .map(|(label, file, description)| {
+                    json!({
+                        "label":label, "file":file, "description":description, "scope":"launch",
+                        "available":self.root.join(file).is_file()
+                    })
+                })
+                .collect();
+            let entry_path = Path::new(entry);
+            let (scope, source_name) = if entry_path.is_absolute() {
+                ("model", entry_path.strip_prefix(&root)?.to_string_lossy())
             } else {
-                "ModelDB HOC profile"
+                ("launch", entry_path.to_string_lossy())
             };
+            steps.push(
+                json!({"label":"Model entry point","file":source_name,"scope":scope,
+                "description":"Studio calls simulate(run) in this file.",
+                "available":self.root.join(entry_path).is_file()}),
+            );
             runtimes.push(json!({
                 "id": k,
                 "name": r["name"],
@@ -305,6 +439,10 @@ impl App {
                 "defaults": b.get("parameters").cloned().unwrap_or(json!({})),
                 "mechanism_count": files.iter().filter(|p|p.extension().is_some_and(|x|x=="mod")).count(),
                 "libraries": libs.iter().map(relative).collect::<Vec<_>>(),
+                "launch_steps": steps,
+                "profile_file": r["profile"].as_str().and_then(|p|Path::new(p).file_name()?.to_str()),
+                "launcher_file": r["entrypoint"].as_str().filter(|p|Path::new(p).is_absolute()).and_then(|p|Path::new(p).file_name()?.to_str()),
+                "interface": "python-v1",
                 "sources": files.iter().filter(|p|p.is_file()).map(relative).collect::<Vec<_>>(),
             }));
         }
@@ -359,8 +497,11 @@ impl App {
             "pulse": if minnie{10}else{1},
             "amplitude": if minnie{0.5}else{1.},
             "weight": 0.01,
-            "threads": self.config["max_threads"].as_u64().unwrap_or(16),
+            "threads": self.max_threads().min(16),
         })
+    }
+    pub fn max_threads(&self) -> u64 {
+        self.config["max_threads"].as_u64().unwrap_or(16)
     }
     pub fn public_catalog(&self) -> Result<V> {
         let cat = self.list_catalog(false)?;
@@ -380,16 +521,27 @@ impl App {
                 e
             })
             .collect::<Vec<_>>();
+        let mut example = self.config["example"].clone();
+        if example["experiment"].is_object() {
+            let single_thread = cat["models"].as_array().unwrap().iter().any(|model| {
+                model["id"] == example["experiment"]["model"] && model["runtime"] == "lif"
+            });
+            example["experiment"]["threads"] = json!(if single_thread {
+                1
+            } else {
+                self.max_threads().min(16)
+            });
+        }
         Ok(overlay(
             self.compute_status(false)?,
             &json!({
                 "datasets": datasets,
                 "models": cat["models"],
                 "references": self.refs().into_iter().map(|(e,_)|e).collect::<Vec<_>>(),
-                "max_threads": self.config["max_threads"].as_u64().unwrap_or(16),
+                "max_threads": self.max_threads(),
                 "sweep_limit": 16,
                 "experiment_defaults": defaults,
-                "example": self.config["example"],
+                "example": example,
             }),
         ))
     }

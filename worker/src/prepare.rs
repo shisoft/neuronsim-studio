@@ -1,6 +1,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use csv::{ByteRecord, Reader, Writer};
 use indexmap::IndexMap;
+use rayon::prelude::*;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,24 +15,34 @@ fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str().with_context(|| format!("Missing {k}"))
 }
 fn verify(m: &Value, source: &Path) -> Result<()> {
+    let mut files = Vec::new();
     for (key, base) in [
         ("input_sha256", source),
         ("model_sha256", Path::new("/")),
         ("code_sha256", Path::new("/")),
     ] {
         for (name, expected) in m[key].as_object().into_iter().flatten() {
-            let path = base.join(name);
-            let mut hash = Sha256::new();
-            std::io::copy(
-                &mut File::open(&path).with_context(|| format!("Reading {}", path.display()))?,
-                &mut hash,
-            )?;
-            ensure!(
-                expected.as_str() == Some(&format!("{:x}", hash.finalize())),
-                "Experiment input changed after submission ({name})"
-            );
+            files.push((base.join(name), name, expected));
         }
     }
+    // Limit simultaneous readers on the shared filesystem, even on large nodes.
+    let readers = rayon::current_num_threads().min(4);
+    files
+        .par_chunks(files.len().div_ceil(readers).max(1))
+        .try_for_each(|group| -> Result<()> {
+            for (path, name, expected) in group {
+                let mut hash = Sha256::new();
+                std::io::copy(
+                    &mut File::open(path).with_context(|| format!("Reading {}", path.display()))?,
+                    &mut hash,
+                )?;
+                ensure!(
+                    expected.as_str() == Some(&format!("{:x}", hash.finalize())),
+                    "Experiment input changed after submission ({name})"
+                );
+            }
+            Ok(())
+        })?;
     Ok(())
 }
 struct Selection<'a> {
@@ -97,18 +108,56 @@ fn build(source: &Path, dest: &Path, sel: &Selection) -> Result<()> {
     };
     let mut pairs = IndexMap::<(usize, usize), u64>::new();
     let mut total = 0u64;
-    let mut row = ByteRecord::new();
-    while reader.read_byte_record(&mut row)? {
-        total += 1;
-        if let (Some(&a), Some(&b)) = (indices.get(&row[pre]), indices.get(&row[post])) {
-            if let Some(w) = &mut writer {
-                w.write_byte_record(&row)?;
-            } else {
-                let n = match count {
-                    Some(i) => std::str::from_utf8(&row[i])?.parse()?,
-                    None => 1,
-                };
-                *pairs.entry((a, b)).or_default() += n;
+    // Keep CSV quoting (including embedded newlines) in the reader. Reuse a
+    // bounded batch and process chunks in source order when merging their output.
+    let mut batch = vec![ByteRecord::new(); 8192];
+    loop {
+        let mut used = 0;
+        while used < batch.len() && reader.read_byte_record(&mut batch[used])? {
+            used += 1;
+        }
+        if used == 0 {
+            break;
+        }
+        total += used as u64;
+        let chunks = batch[..used].par_chunks(256);
+        if let Some(w) = &mut writer {
+            let matches: Vec<Vec<&ByteRecord>> = chunks
+                .map(|rows| {
+                    rows.iter()
+                        .filter(|row| {
+                            indices.contains_key(&row[pre]) && indices.contains_key(&row[post])
+                        })
+                        .collect()
+                })
+                .collect();
+            for row in matches.into_iter().flatten() {
+                w.write_byte_record(row)?;
+            }
+        } else {
+            let partial: Result<Vec<_>> = chunks
+                .map(|rows| -> Result<_> {
+                    let mut local = IndexMap::<(usize, usize), u64>::new();
+                    for row in rows {
+                        if let (Some(&a), Some(&b)) =
+                            (indices.get(&row[pre]), indices.get(&row[post]))
+                        {
+                            let n = match count {
+                                Some(i) => std::str::from_utf8(&row[i])?.parse()?,
+                                None => 1,
+                            };
+                            let value = local.entry((a, b)).or_default();
+                            *value = value.checked_add(n).context("Contact count overflow")?;
+                        }
+                    }
+                    Ok(local)
+                })
+                .collect();
+            for chunk in partial? {
+                for (pair, n) in chunk {
+                    let value = pairs.entry(pair).or_default();
+                    *value = value.checked_add(n).context("Contact count overflow")?;
+                }
             }
         }
     }

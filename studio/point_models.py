@@ -1,6 +1,5 @@
 """Single-compartment baseline models for the Studio experiment runner."""
 from types import SimpleNamespace
-import json
 import time
 
 import numpy as np
@@ -178,12 +177,13 @@ def run_lif(ids, pairs, inhibitory, spec, parameters):
     return times, recordings, np.asarray(spike_times), np.asarray(spike_roots, dtype=str)
 
 
-def run(runtime, manifest, output, threads, overrides, worker_io):
+def simulate(run):
     import neuron
 
-    spec = manifest["experiment"]
+    spec, runtime = run.experiment, run.runtime
+    threads, overrides, worker_io = run.threads, run.overrides, run.io
     ids = sorted(spec["simulate"])
-    pairs, inhibitory = worker_io.native.load_wiring(output / "_inputs/wiring.json")
+    pairs, inhibitory = worker_io.native.load_wiring(run.prepared_dataset / "wiring.json")
     model = POINT_MODELS[runtime]
     parameters = {**model["parameters"], **overrides}
     if runtime == "hh":
@@ -198,12 +198,9 @@ def run(runtime, manifest, output, threads, overrides, worker_io):
         result = run_lif(ids, pairs, inhibitory, spec, parameters)
     print("Studio stage: saving", flush=True)
     times, voltage, spike_times, spike_roots = result
-    if not np.isfinite(voltage).all() or len(times) != round(spec["duration"] / (DT * STRIDE)) + 1:
+    if len(times) != round(spec["duration"] / (DT * STRIDE)) + 1:
         raise RuntimeError("Invalid point model recording")
-    destination = output / "long_protocol"
-    destination.mkdir()
-    worker_io.save_npz(destination / "recordings.npz", time_ms=times, soma_mv=voltage,
-                        root_ids=np.asarray(ids), spike_times_ms=spike_times, spike_root_ids=spike_roots)
+    run.save_population(ids, times, voltage, spike_times, spike_roots)
     summary = {
         "neurons": len(ids), "segments": len(ids), "threads": threads,
         "duration_ms": spec["duration"], "dt_ms": DT, "record_interval_ms": DT * STRIDE,
@@ -215,4 +212,4 @@ def run(runtime, manifest, output, threads, overrides, worker_io):
         "stimulus": {"cells": spec["stimulate"], "amplitude_na": spec["amplitude"],
                      "onset_ms": spec["onset"], "duration_ms": spec["pulse"]},
     }
-    (destination / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    run.save_summary(**summary)

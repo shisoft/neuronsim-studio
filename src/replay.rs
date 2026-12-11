@@ -68,6 +68,14 @@ impl Recording {
         } else {
             (json!({"roots":[],"rows":[]}), None)
         };
+        if let Some(br) = &branches {
+            let rows = geometry["rows"]
+                .as_array()
+                .context("invalid branch geometry")?;
+            if br.shape != [rows.len(), t.len()] {
+                bail!("Branch recordings and geometry disagree");
+            }
+        }
         Ok(Self {
             summary,
             ids,
@@ -108,11 +116,14 @@ impl Recording {
                     "events": self.events.iter().step_by(step).collect::<Vec<_>>(),
                     "events_decimated": step>1,
                     "branches": self.geometry["roots"],
+                    "branch_segments": rows.len(),
                 }))
             }
             "geometry" => Ok(json!(
                 rows.iter()
-                    .filter(|r| r["root_id"] == root)
+                    .filter(
+                        |r| q.get("branches").is_some_and(|v| v == "all") || r["root_id"] == root
+                    )
                     .map(|r| &r["points_um"])
                     .collect::<Vec<_>>()
             )),
@@ -195,6 +206,10 @@ impl Recording {
                     "recent_spikes": recent,
                 });
                 if let Some(br) = &self.branches
+                    && q.get("branches").is_some_and(|v| v == "all")
+                {
+                    result["branch"] = json!(frames(br, &(0..rows.len()).collect::<Vec<_>>())?);
+                } else if let Some(br) = &self.branches
                     && strings(&self.geometry["roots"]).any(|r| r == root)
                 {
                     result["branch"] = json!(frames(

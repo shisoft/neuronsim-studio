@@ -1,5 +1,4 @@
 use super::*;
-use crate::catalog::point;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,7 +21,6 @@ const RETRY: &[&str] = &[
     "INTERRUPTED",
 ];
 const AXES: &[&str] = &[
-    "threads",
     "duration",
     "amplitude",
     "onset",
@@ -276,7 +274,7 @@ impl App {
         }
         if probes > 8 || (!d.minnie && (targets != 1 || probes > 0)) {
             return bad(
-                "Archive datasets support one stimulus target and soma recording. Minnie supports up to eight branch probes.",
+                "Archive datasets support one stimulus target and soma recording. Minnie supports cell skeleton recordings for up to eight cells.",
             );
         }
         let m = &cat["models"][s(&b["model"])];
@@ -284,21 +282,21 @@ impl App {
         if m.is_null() || m["archived"] == true || !self.available(runtime) {
             return bad("Choose an active model with an installed runtime");
         }
-        if point(runtime) && probes > 0 {
-            return bad("Single-compartment models record soma voltage and spikes");
+        if !self.model_supports(runtime, "branch_voltage") && probes > 0 {
+            return bad("This model does not support cell skeleton recording");
         }
         let video = b
             .get("propagation_video")
             .unwrap_or(&V::Bool(false))
             .as_bool()
             .ok_or_else(|| ApiError(400, "Propagation video must be on or off".into()))?;
-        if video && (!d.minnie || point(runtime)) {
+        if video && (!d.minnie || !self.model_supports(runtime, "propagation_video")) {
             return bad("Propagation video requires a Minnie dataset and a multicompartment model");
         }
         let target = &b["compartments_per_cell"];
         if !target.is_null() {
-            if point(runtime) {
-                return bad("This model uses one compartment per cell");
+            if !self.model_supports(runtime, "target_compartments") {
+                return bad("This model does not support a compartment target");
             }
             v["compartments_per_cell"] = json!(whole(
                 num(target, 1., i32::MAX as f64, "Compartments per cell")?,
@@ -312,16 +310,17 @@ impl App {
         if (duration * 10. - (duration * 10.).round()).abs() > 1e-9 {
             return bad("Duration must align with the 0.1 ms recording grid");
         }
-        let max = if runtime == "lif" {
-            json!(1)
+        let max_threads = if runtime == "lif" {
+            1
         } else {
-            defaults["threads"].clone()
+            self.max_threads()
         };
+        let default_threads = json!(max_threads.min(16));
         let threads = whole(
             num(
-                b.get("threads").unwrap_or(&max),
+                b.get("threads").unwrap_or(&default_threads),
                 1.,
-                max.as_f64().context("invalid max_threads")?,
+                max_threads as f64,
                 "Threads",
             )?,
             "Threads",
@@ -402,8 +401,8 @@ impl App {
                 ("stimulate", "targets", 1),
                 (
                     "branches",
-                    "branch probes",
-                    usize::from(d.minnie && !point(runtime)),
+                    "cell skeleton recordings",
+                    usize::from(d.minnie && self.model_supports(runtime, "branch_voltage")),
                 ),
             ] {
                 let n = strings(&v[k]).count();
@@ -564,6 +563,9 @@ impl App {
             "provenance.py",
             "model_parameters.py",
             "worker_io.py",
+            "model_api.py",
+            "morphology_model.py",
+            "cell_import.py",
         ]
         .map(|x| self.root.join("studio").join(x))
         .to_vec();
@@ -595,7 +597,7 @@ impl App {
                 code.push(p)
             }
         }
-        if !point(runtime) && !d.minnie {
+        if !d.minnie && self.runtimes[runtime]["entrypoint"] == "studio/morphology_model.py" {
             code.extend(
                 [
                     "run_l23.py",
@@ -612,7 +614,9 @@ impl App {
             "data": d.path,
             "dataset_kind": e["kind"],
             "dataset_name": e["name"],
-            "custom_launcher": self.runtimes[runtime]["launcher"],
+            "model_entrypoint": self.runtimes[runtime]["entrypoint"],
+            "model_profile": self.runtimes[runtime]["profile"],
+            "model_interface": "python-v1",
             "model_runtime": runtime,
             "model_name": model["name"],
             "model_revision": model["revision"],
@@ -830,7 +834,32 @@ impl App {
         let m = read(base.join("manifest.json"))?;
         let path = base.join("state.json");
         let mut state = read(&path)?;
-        if self.slurm() && base.join("slurm/job.json").is_file() && !terminal(s(&state["state"])) {
+        const MISSING_RESULTS: &str = "Slurm finished without published recordings";
+        // The worker publishes by atomic rename. NFS clients can briefly retain
+        // a negative lookup after Slurm has confirmed completion.
+        let awaiting_results = state["publication_started"].is_i64();
+        let legacy_missing = state["state"] == "FAILED" && state["detail"] == MISSING_RESULTS;
+        if self.slurm() && (awaiting_results || legacy_missing) {
+            let folder = self.results(&base);
+            if ["summary.json", "recordings.npz"]
+                .iter()
+                .all(|name| folder.join(name).is_file())
+            {
+                state = json!({"state":"COMPLETED","job_id":state["job_id"]});
+                write(&path, &state)?;
+            } else if awaiting_results
+                && state["state"] != "FAILED"
+                && chrono::Utc::now().timestamp() - state["publication_started"].as_i64().unwrap()
+                    >= 120
+            {
+                state["state"] = json!("FAILED");
+                state["detail"] = json!(MISSING_RESULTS);
+                write(&path, &state)?;
+            }
+        } else if self.slurm()
+            && base.join("slurm/job.json").is_file()
+            && !terminal(s(&state["state"]))
+        {
             match self.adapter("status", &base, &[]) {
                 Ok(info) => {
                     let status = s(&info["slurm_state"])
@@ -842,8 +871,9 @@ impl App {
                         json!({"state":status,"job_id":info["job_id"],"detail":s(&info["reason"])});
                     if terminal(status) {
                         if status == "COMPLETED" && info["results_ready"] != true {
-                            state["state"] = json!("FAILED");
-                            state["detail"] = json!("Slurm finished without published recordings")
+                            state["state"] = json!("COMPLETING");
+                            state["publication_started"] = json!(chrono::Utc::now().timestamp());
+                            state["detail"] = json!("Waiting for recordings on shared storage")
                         }
                         write(&path, &state)?
                     }
@@ -1035,6 +1065,9 @@ impl App {
         let Some(axes) = b["axes"].as_object() else {
             return bad("Choose parameters to sweep");
         };
+        if axes.contains_key("threads") {
+            return bad("Compute threads are fixed across sweep variants");
+        }
         if axes.is_empty() || axes.keys().any(|k| !AXES.contains(&k.as_str())) {
             return bad("Choose supported protocol or compute parameters to sweep");
         }
@@ -1048,11 +1081,10 @@ impl App {
         {
             return bad("Archive datasets use a fixed stimulus onset and pulse width");
         }
-        if point(k) && axes.contains_key("compartments_per_cell") {
-            return bad("This model uses one compartment per cell");
-        }
-        if k == "lif" && axes.contains_key("threads") {
-            return bad("LIF uses one compute thread");
+        if !self.model_supports(k, "target_compartments")
+            && axes.contains_key("compartments_per_cell")
+        {
+            return bad("This model does not support a compartment target");
         }
         let mut variants = vec![json!({})];
         for &key in AXES {

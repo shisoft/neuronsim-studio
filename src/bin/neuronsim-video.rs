@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{BufReader, Read, Write},
+    io::{BufReader, BufWriter, Read, Write},
     path::Path,
     process::{Command, Stdio},
 };
@@ -37,7 +37,7 @@ struct Cell {
     target: bool,
     spikes: Vec<f64>,
 }
-fn render(work: &Path, results: &Path) -> Result<()> {
+fn render(work: &Path, results: &Path, threads: usize) -> Result<()> {
     let capture: Capture =
         serde_json::from_reader(BufReader::new(File::open(work.join("capture.json"))?))?;
     ensure!(
@@ -57,10 +57,25 @@ fn render(work: &Path, results: &Path) -> Result<()> {
             == (row_size as u64).checked_mul(capture.times.len() as u64),
         "Incomplete voltage recording"
     );
-    let mut scene = Scene::load(
-        BufReader::new(File::open(work.join("sections.bin"))?),
-        capture.compartments,
-    )?;
+    let geometry_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    let mut scene = geometry_pool.install(|| {
+        let path = work.join("projected.bin");
+        if path.is_file() {
+            Scene::load_prepared(BufReader::new(File::open(path)?), capture.compartments)
+        } else {
+            Scene::load(
+                BufReader::new(File::open(work.join("sections.bin"))?),
+                capture.compartments,
+            )
+        }
+    })?;
+    drop(geometry_pool);
+    let encoder_threads = (threads / 3).clamp(1, 4);
+    let draw_pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.saturating_sub(encoder_threads).max(1))
+        .build()?;
     let legend = Legend::new(scene.scale)?;
     let path = results.join("recordings.npz");
     let times = Array::load(&path, "time_ms")?.vector()?;
@@ -114,13 +129,15 @@ fn render(work: &Path, results: &Path) -> Result<()> {
             &format!("{FRAME_WIDTH}x{FRAME_HEIGHT}"),
             "-framerate",
             &FPS.to_string(),
+            "-filter_threads",
+            "1",
             "-i",
             "pipe:0",
             "-an",
             "-c:v",
             "libx264",
             "-threads",
-            "4",
+            &encoder_threads.to_string(),
             "-preset",
             "fast",
             "-crf",
@@ -150,7 +167,7 @@ fn render(work: &Path, results: &Path) -> Result<()> {
                 *v = f32::from_le_bytes(*b);
                 ensure!(v.is_finite(), "Nonfinite voltage at frame {frame}");
             }
-            scene.draw(&voltages, &mut pixels);
+            draw_pool.install(|| scene.draw(&voltages, &mut pixels));
             let mut highlights = vec![];
             for (row, c) in cells.iter().enumerate() {
                 let v = voltages[c.index];
@@ -236,6 +253,21 @@ fn encoder_path() -> std::path::PathBuf {
 }
 fn main() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.len() == 4 && args[0] == "--prepare" {
+        let count = args[1].to_string_lossy().parse::<usize>()?;
+        let threads = args[3].to_string_lossy().parse::<usize>()?;
+        ensure!(threads > 0, "CPU count must be positive");
+        return rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()?
+            .install(|| {
+                scene::prepare(
+                    std::io::stdin().lock(),
+                    BufWriter::new(File::create(&args[2])?),
+                    count,
+                )
+            });
+    }
     if args.len() == 1 && args[0] == "--check" {
         legend::load_font()?;
         let encoders = Command::new(encoder_path())
@@ -252,8 +284,14 @@ fn main() -> Result<()> {
         return Ok(());
     }
     ensure!(
-        args.len() == 2,
-        "Usage: neuronsim-video CAPTURE_DIRECTORY RESULTS_DIRECTORY"
+        (2..=3).contains(&args.len()),
+        "Usage: neuronsim-video CAPTURE_DIRECTORY RESULTS_DIRECTORY [CPUS]"
     );
-    render(Path::new(&args[0]), Path::new(&args[1]))
+    let threads = args
+        .get(2)
+        .map(|v| v.to_string_lossy().parse::<usize>())
+        .transpose()?
+        .unwrap_or(1);
+    ensure!(threads > 0, "CPU count must be positive");
+    render(Path::new(&args[0]), Path::new(&args[1]), threads)
 }

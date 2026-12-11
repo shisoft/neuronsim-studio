@@ -1,5 +1,6 @@
 use anyhow::{Result, ensure};
-use std::io::{BufRead, Read};
+use rayon::prelude::*;
+use std::io::{BufRead, Read, Write};
 
 pub const WIDTH: usize = 1440;
 pub const HEIGHT: usize = 800;
@@ -44,58 +45,109 @@ fn bytes<const N: usize>(input: &mut impl Read) -> Result<[u8; N]> {
     Ok(b)
 }
 // Split each NEURON section at both morphology vertices and compartment boundaries.
-fn edges(mut input: impl BufRead, count: usize) -> Result<Vec<Edge>> {
-    let mut edges = vec![];
+fn project_sections(
+    mut input: impl BufRead,
+    count: usize,
+    mut consume: impl FnMut(Vec<Edge>) -> Result<()>,
+) -> Result<()> {
     let mut first = 0;
     while !input.fill_buf()?.is_empty() {
-        let segments = u32::from_le_bytes(bytes(&mut input)?) as usize;
-        let n = u32::from_le_bytes(bytes(&mut input)?) as usize;
-        ensure!(
-            segments > 0 && segments <= count - first && n >= 2,
-            "Invalid NEURON section"
-        );
-        let mut points: Vec<[f64; 4]> = Vec::new();
-        for _ in 0..n {
-            let mut p = [0.; 4];
-            for x in &mut p {
-                *x = f64::from_le_bytes(bytes(&mut input)?);
-            }
+        // Bound temporary coordinates independently of the number of cells.
+        let mut batch = Vec::new();
+        let mut vertices = 0;
+        while vertices < 65536 && !input.fill_buf()?.is_empty() {
+            let segments = u32::from_le_bytes(bytes(&mut input)?) as usize;
+            let n = u32::from_le_bytes(bytes(&mut input)?) as usize;
             ensure!(
-                p.iter().all(|x| x.is_finite()) && points.last().is_none_or(|last| last[0] <= p[0]),
-                "Invalid section coordinates"
+                segments > 0 && segments <= count - first && n >= 2,
+                "Invalid NEURON section"
             );
-            points.push(p);
+            let mut points = Vec::new();
+            for _ in 0..n {
+                let raw = bytes::<32>(&mut input)?;
+                points.push(std::array::from_fn(|axis| {
+                    f64::from_le_bytes(raw.as_chunks::<8>().0[axis])
+                }));
+            }
+            batch.push((first, segments, points));
+            vertices += n;
+            first += segments;
         }
-        let length = points[n - 1][0];
-        ensure!(length > 0. && points[0][0] == 0., "Invalid section length");
-        let mut cuts: Vec<_> = points.iter().map(|p| p[0]).collect();
-        cuts.extend((1..segments).map(|i| length * (i as f64 / segments as f64)));
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup();
-        let at = |arc: f64| {
-            let next = points.partition_point(|p| p[0] <= arc);
-            let a = points[next.saturating_sub(1)];
-            let b = points[next.min(n - 1)];
-            let t = if a[0] == b[0] {
-                0.
-            } else {
-                (arc - a[0]) / (b[0] - a[0])
-            };
-            project(std::array::from_fn(|i| {
-                (a[i + 1] + t * (b[i + 1] - a[i + 1])) as f32
-            }))
-        };
-        for c in cuts.windows(2) {
-            let seg = (((c[0] + c[1]) * 0.5 * segments as f64 / length) as usize).min(segments - 1);
-            edges.push(Edge {
-                a: at(c[0]),
-                b: at(c[1]),
-                index: first + seg,
-            });
+        let pieces: Result<Vec<_>> = batch
+            .into_par_iter()
+            .map(|(start, segments, points)| section_edges(start, segments, points))
+            .collect();
+        for piece in pieces? {
+            consume(piece)?;
         }
-        first += segments;
     }
-    ensure!(first == count && !edges.is_empty(), "Incomplete geometry");
+    ensure!(first == count && count > 0, "Incomplete geometry");
+    Ok(())
+}
+
+fn edges(input: impl BufRead, count: usize) -> Result<Vec<Edge>> {
+    let mut edges = Vec::new();
+    project_sections(input, count, |piece| {
+        edges.extend(piece);
+        Ok(())
+    })?;
+    Ok(edges)
+}
+
+// Scratch format shared by the pre-solve geometry worker and the renderer.
+pub fn prepare(input: impl BufRead, mut out: impl Write, count: usize) -> Result<()> {
+    out.write_all(b"NSG1")?;
+    out.write_all(&(count as u64).to_le_bytes())?;
+    project_sections(input, count, |piece| {
+        out.write_all(&(piece.len() as u64).to_le_bytes())?;
+        for edge in piece {
+            for coordinate in edge.a.into_iter().chain(edge.b) {
+                out.write_all(&coordinate.to_le_bytes())?;
+            }
+            out.write_all(&(edge.index as u64).to_le_bytes())?;
+        }
+        Ok(())
+    })?;
+    out.write_all(&0u64.to_le_bytes())?;
+    out.flush()?;
+    Ok(())
+}
+
+fn section_edges(first: usize, segments: usize, points: Vec<[f64; 4]>) -> Result<Vec<Edge>> {
+    ensure!(
+        points.iter().flatten().all(|x| x.is_finite())
+            && points.windows(2).all(|p| p[0][0] <= p[1][0]),
+        "Invalid section coordinates"
+    );
+    let n = points.len();
+    let mut edges = Vec::with_capacity(n + segments);
+    let length = points[n - 1][0];
+    ensure!(length > 0. && points[0][0] == 0., "Invalid section length");
+    let mut cuts: Vec<_> = points.iter().map(|p| p[0]).collect();
+    cuts.extend((1..segments).map(|i| length * (i as f64 / segments as f64)));
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let at = |arc: f64| {
+        let next = points.partition_point(|p| p[0] <= arc);
+        let a = points[next.saturating_sub(1)];
+        let b = points[next.min(n - 1)];
+        let t = if a[0] == b[0] {
+            0.
+        } else {
+            (arc - a[0]) / (b[0] - a[0])
+        };
+        project(std::array::from_fn(|i| {
+            (a[i + 1] + t * (b[i + 1] - a[i + 1])) as f32
+        }))
+    };
+    for c in cuts.windows(2) {
+        let seg = (((c[0] + c[1]) * 0.5 * segments as f64 / length) as usize).min(segments - 1);
+        edges.push(Edge {
+            a: at(c[0]),
+            b: at(c[1]),
+            index: first + seg,
+        });
+    }
     Ok(edges)
 }
 struct Line {
@@ -123,7 +175,9 @@ impl Line {
         }
     }
 }
+const BAND_ROWS: usize = 32;
 pub struct Scene {
+    bands: Vec<Vec<usize>>,
     pub scale: f32,
     center: [f32; 2],
     lines: Vec<Line>,
@@ -134,7 +188,42 @@ pub struct Scene {
 }
 impl Scene {
     pub fn load(input: impl BufRead, count: usize) -> Result<Self> {
-        let edges = edges(input, count)?;
+        Self::from_edges(edges(input, count)?, count)
+    }
+    pub fn load_prepared(mut input: impl BufRead, count: usize) -> Result<Self> {
+        ensure!(
+            &bytes::<4>(&mut input)? == b"NSG1"
+                && u64::from_le_bytes(bytes(&mut input)?) == count as u64,
+            "Mismatched prepared geometry"
+        );
+        let mut edges = Vec::new();
+        loop {
+            let n = u64::from_le_bytes(bytes(&mut input)?);
+            if n == 0 {
+                break;
+            }
+            for _ in 0..n {
+                let mut coords = [0.; 4];
+                for c in &mut coords {
+                    *c = f32::from_le_bytes(bytes(&mut input)?);
+                }
+                let index = usize::try_from(u64::from_le_bytes(bytes(&mut input)?))?;
+                ensure!(
+                    index < count && coords.iter().all(|c| c.is_finite()),
+                    "Invalid prepared edge"
+                );
+                edges.push(Edge {
+                    a: [coords[0], coords[1]],
+                    b: [coords[2], coords[3]],
+                    index,
+                });
+            }
+        }
+        ensure!(input.fill_buf()?.is_empty(), "Trailing prepared geometry");
+        ensure!(!edges.is_empty(), "Empty prepared geometry");
+        Self::from_edges(edges, count)
+    }
+    fn from_edges(edges: Vec<Edge>, count: usize) -> Result<Self> {
         let mut lo = [f32::INFINITY; 2];
         let mut hi = [f32::NEG_INFINITY; 2];
         for edge in &edges {
@@ -171,6 +260,17 @@ impl Scene {
             line.stroke(|p, w| density[p] += w);
             lines.push(line);
         }
+        // Each band owns its pixels and retains original stroke order, including
+        // the extra row touched by bilinear coverage at band boundaries.
+        let mut bands = vec![Vec::new(); HEIGHT.div_ceil(BAND_ROWS)];
+        for (index, line) in lines.iter().enumerate() {
+            let end = line.y + line.dy;
+            let first = (line.y.min(end) as usize) / BAND_ROWS;
+            let last = ((line.y.max(end) as usize) + 1).min(HEIGHT - 1) / BAND_ROWS;
+            for band in &mut bands[first..=last] {
+                band.push(index);
+            }
+        }
         let base = density
             .into_iter()
             .map(|d| [(19. + 24. * d / (d + 5.)) as u8; 3])
@@ -179,6 +279,7 @@ impl Scene {
             scale,
             center,
             lines,
+            bands,
             base,
             accum: vec![[0.; 4]; WIDTH * HEIGHT],
             palette: (0..=1320).map(|i| shade(-80. + i as f32 / 10.)).collect(),
@@ -194,36 +295,47 @@ impl Scene {
         ]
     }
     pub fn draw(&mut self, voltage: &[f32], pixels: &mut [Rgb]) {
-        for (v, activity) in voltage.iter().zip(&mut self.activity) {
-            *activity = self.palette[((v + 80.) * 10.).round().clamp(0., 1320.) as usize];
-        }
-        self.accum.fill([0.; 4]);
-        for line in &self.lines {
-            let shade = self.activity[line.index];
-            line.stroke(|p, coverage| {
-                let w = shade[3] * coverage;
-                let dst = &mut self.accum[p];
-                dst[3] += w;
-                for c in 0..3 {
-                    dst[c] += w * shade[c];
+        self.activity
+            .par_iter_mut()
+            .zip(voltage.par_iter())
+            .for_each(|(activity, v)| {
+                *activity = self.palette[((v + 80.) * 10.).round().clamp(0., 1320.) as usize];
+            });
+        self.accum
+            .par_chunks_mut(WIDTH * BAND_ROWS)
+            .zip(pixels[..HEIGHT * FRAME_WIDTH].par_chunks_mut(FRAME_WIDTH * BAND_ROWS))
+            .enumerate()
+            .for_each(|(band, (accum, rows))| {
+                let offset = band * BAND_ROWS * WIDTH;
+                accum.fill([0.; 4]);
+                for &index in &self.bands[band] {
+                    let line = &self.lines[index];
+                    let shade = self.activity[line.index];
+                    line.stroke(|p, coverage| {
+                        if let Some(dst) = accum.get_mut(p.wrapping_sub(offset)) {
+                            let w = shade[3] * coverage;
+                            dst[3] += w;
+                            for c in 0..3 {
+                                dst[c] += w * shade[c];
+                            }
+                        }
+                    });
+                }
+                for (y, row) in rows.chunks_mut(FRAME_WIDTH).enumerate() {
+                    for (x, pixel) in row[OFFSET..OFFSET + WIDTH].iter_mut().enumerate() {
+                        let i = y * WIDTH + x;
+                        let a = accum[i];
+                        let bg = self.base[offset + i];
+                        *pixel = if a[3] == 0. {
+                            bg
+                        } else {
+                            std::array::from_fn(|c| {
+                                ((0.34 * bg[c] as f32 + a[c]) / (0.34 + a[3])) as u8
+                            })
+                        };
+                    }
                 }
             });
-        }
-        for y in 0..HEIGHT {
-            for (x, pixel) in pixels[y * FRAME_WIDTH + OFFSET..][..WIDTH]
-                .iter_mut()
-                .enumerate()
-            {
-                let i = y * WIDTH + x;
-                let a = self.accum[i];
-                let bg = self.base[i];
-                *pixel = if a[3] == 0. {
-                    bg
-                } else {
-                    std::array::from_fn(|c| ((0.34 * bg[c] as f32 + a[c]) / (0.34 + a[3])) as u8)
-                };
-            }
-        }
     }
 }
 
@@ -252,6 +364,25 @@ mod tests {
             .collect();
         assert_eq!(spans, [(0., 1., 0), (1., 2., 0), (2., 4., 1)]);
         assert!(edges(input.as_slice(), 3).is_err());
+    }
+    #[test]
+    fn prepared_geometry_preserves_pixels_and_requires_complete_output() {
+        let input = section().repeat(3);
+        let mut scratch = Vec::new();
+        prepare(input.as_slice(), &mut scratch, 6).unwrap();
+        assert!(Scene::load_prepared(&scratch[..scratch.len() - 8], 6).is_err());
+        let mut raw = Scene::load(input.as_slice(), 6).unwrap();
+        let mut prepared = Scene::load_prepared(scratch.as_slice(), 6).unwrap();
+        let draw = |scene: &mut Scene, threads| {
+            let mut pixels = vec![[0; 3]; FRAME_WIDTH * FRAME_HEIGHT];
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| scene.draw(&[-75., -60., -30., -10., 10., 40.], &mut pixels));
+            pixels
+        };
+        assert_eq!(draw(&mut raw, 1), draw(&mut prepared, 4));
     }
     #[test]
     fn preserves_absolute_voltage_colors_and_clamps_outliers() {

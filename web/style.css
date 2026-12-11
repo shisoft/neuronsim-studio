@@ -1191,6 +1191,12 @@ input[type="range"] {
   max-height: 410px;
   white-space: pre;
 }
+.runtime-code .syntax-comment { color: #98a9b6; font-style: italic; }
+.runtime-code .syntax-keyword { color: #aabfff; }
+.runtime-code .syntax-directive { color: #81d5ed; font-weight: bold; }
+.runtime-code .syntax-string, .runtime-code .syntax-docstring { color: #97d8b2; }
+.runtime-code .syntax-number { color: #f1c58e; }
+.runtime-code .syntax-variable { color: #d8b8f1; }
 .catalog-form label .notice {
   font-size: 12px;
 }
@@ -1932,3 +1938,22 @@ th[aria-sort] .cell-sort span {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.voltage-range.branch-range i {
+  background: linear-gradient(90deg, #344e98, #2d4154 11%, #5bb07a 19%, #ccce61 61%, #ffe173);
+}
+
+.catalog-layout { grid-template-columns: minmax(260px, .85fr) minmax(0, 1.4fr); }
+.catalog-item[data-selected="true"] { box-shadow: inset 3px 0 var(--accent, #66cfcf); background: var(--field); }
+.catalog-subhead { font-size: 15px; margin: 16px 0 8px; }
+.catalog-launch { padding-left: 24px; margin: 8px 0 15px; }
+.catalog-launch li { padding: 3px 0 5px 2px; }
+.catalog-launch button { text-align: left; max-width: 100%; }
+.catalog-launch button[aria-pressed="true"] { border-color: #66cfcf; }
+.catalog-launch code { margin-left: .6em; overflow-wrap: anywhere; }
+.catalog-launch p { margin: 3px 0; font-size: 13px; color: var(--muted); }
+.catalog-install { padding: 12px; border-top: 1px solid var(--line); }
+.catalog-install summary { cursor: pointer; }
+.catalog-install dl { margin: 12px 0 0; }
+.catalog-selection, .catalog-layout code { overflow-wrap: anywhere; }
+@media (max-width: 800px) { .catalog-layout { grid-template-columns: 1fr; } }
