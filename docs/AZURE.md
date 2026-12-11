@@ -44,7 +44,7 @@ On the head, replace `studioops` with the Linux account you created. Install the
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y nfs-kernel-server rsync git python3-venv build-essential munge slurmctld slurm-client
+sudo apt-get install -y nfs-kernel-server unzip pkg-config libsqlite3-dev rsync git python3-venv build-essential munge slurmctld slurm-client
 sudo install -d -m 0750 -o studioops -g studioops /srv/neuronsim/{code,datasets,runs}
 sudo install -d -m 0755 -o slurm -g slurm /var/spool/slurmctld
 ```
@@ -89,6 +89,18 @@ Set up the Studio web service on the head. Save this as `/srv/neuronsim/code/stu
 }
 ```
 
+From the Studio checkout, build and install the Rust executable with a current stable Rust toolchain on the head.
+
+```bash
+cd /srv/neuronsim/code/NeuronSim-Studio
+cargo build --release --locked --target-dir /tmp/neuronsim-build
+sudo install -m 0755 /tmp/neuronsim-build/release/neuronsim-studio /usr/local/bin/neuronsim-studio
+mkdir -p target/release
+install -m 0755 /tmp/neuronsim-build/release/{libneuronsim_worker.so,neuronsim-video} target/release/
+```
+
+Apply the [engine worker I/O hooks](../README.md#run-the-studio) in the shared engine checkout. Use CPython 3.11 or later on the worker.
+
 Save the following as `/etc/systemd/system/neuronsim-studio.service` on the head. Replace `studioops` if you chose a different operating account.
 
 ```ini
@@ -101,7 +113,7 @@ RequiresMountsFor=/srv/neuronsim
 User=studioops
 WorkingDirectory=/srv/neuronsim/code/NeuronSim-Studio
 Environment=NEURONSIM_STUDIO_CONFIG=/srv/neuronsim/code/studio-azure.json
-ExecStart=/srv/neuronsim/code/NeuronSim/.venv/bin/python -u -m studio.server --port 8770
+ExecStart=/usr/local/bin/neuronsim-studio --port 8770
 Restart=on-failure
 
 [Install]

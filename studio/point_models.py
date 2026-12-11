@@ -1,9 +1,5 @@
 """Single-compartment baseline models for the Studio experiment runner."""
-from collections import Counter
-from pathlib import Path
 from types import SimpleNamespace
-import csv
-import json
 import time
 
 import numpy as np
@@ -40,26 +36,6 @@ DELAY_MS = 1.0
 REVERSALS = (0.0, -80.0)
 
 
-def wiring(source, kind, roots):
-    edges, nodes = {
-        "minnie": ("column/edges.csv", "column/nodes.csv"),
-        "cortical-archive": ("contacts.csv", "cells.csv"),
-    }.get(kind, ("L23_all.csv", None))
-    with (source / edges).open() as stream:
-        pairs = Counter()
-        for row in csv.DictReader(stream):
-            pre, post = (row[f"{side}_pt_root_id"] for side in ("pre", "post"))
-            if pre in roots and post in roots:
-                pairs[roots[pre], roots[post]] += int(row.get("n_syn", 1))
-    inhibitory = np.zeros(len(roots), dtype=bool)
-    if nodes:
-        with (source / nodes).open() as stream:
-            for row in csv.DictReader(stream):
-                if row["root_id"] in roots:
-                    inhibitory[roots[row["root_id"]]] = row["ei_class"] == "I"
-    return pairs, inhibitory
-
-
 def receptor(h, sections, receptors, post, polarity):
     key = (post, polarity)
     if key not in receptors:
@@ -69,10 +45,9 @@ def receptor(h, sections, receptors, post, polarity):
     return receptors[key]
 
 
-def run_hh(ids, pairs, inhibitory, spec, parameters, threads):
+def run_hh(ids, pairs, inhibitory, spec, parameters, threads, recorder):
     from neuron import h
     from neuronsim.network import partition_cells
-    from neuronsim.recording import PopulationRecording
     from neuronsim.simulation import configure_solver
 
     h.load_file("stdrun.hoc")
@@ -114,7 +89,7 @@ def run_hh(ids, pairs, inhibitory, spec, parameters, threads):
     stimuli = [h.IClamp(cells[root].soma[0](0.5)) for root in spec["stimulate"]]
     for clamp in stimuli:
         clamp.delay, clamp.dur, clamp.amp = spec["onset"], spec["pulse"], spec["amplitude"]
-    recording = PopulationRecording(h, pc, cells)
+    recording = recorder(h, pc, cells)
     print("Studio stage: integrating", flush=True)
     h.finitialize(parameters["initial_voltage_mv"])
     partition.verify(h, sections)
@@ -202,13 +177,13 @@ def run_lif(ids, pairs, inhibitory, spec, parameters):
     return times, recordings, np.asarray(spike_times), np.asarray(spike_roots, dtype=str)
 
 
-def run(runtime, manifest, output, threads, overrides):
+def simulate(run):
     import neuron
 
-    spec = manifest["experiment"]
+    spec, runtime = run.experiment, run.runtime
+    threads, overrides, worker_io = run.threads, run.overrides, run.io
     ids = sorted(spec["simulate"])
-    kind = manifest.get("dataset_kind", spec["dataset"])
-    pairs, inhibitory = wiring(Path(manifest["data"]), kind, {root: i for i, root in enumerate(ids)})
+    pairs, inhibitory = worker_io.native.load_wiring(run.prepared_dataset / "wiring.json")
     model = POINT_MODELS[runtime]
     parameters = {**model["parameters"], **overrides}
     if runtime == "hh":
@@ -217,27 +192,24 @@ def run(runtime, manifest, output, threads, overrides):
     print(f"Building {len(ids)} cells · {model['solver']}", flush=True)
     if runtime == "hh":
         threads = min(threads, len(ids))
-        result = run_hh(ids, pairs, inhibitory, spec, parameters, threads)
+        result = run_hh(ids, pairs, inhibitory, spec, parameters, threads, worker_io.recording_types()[0])
     else:
         threads = 1
         result = run_lif(ids, pairs, inhibitory, spec, parameters)
     print("Studio stage: saving", flush=True)
     times, voltage, spike_times, spike_roots = result
-    if not np.isfinite(voltage).all() or len(times) != round(spec["duration"] / (DT * STRIDE)) + 1:
+    if len(times) != round(spec["duration"] / (DT * STRIDE)) + 1:
         raise RuntimeError("Invalid point model recording")
-    destination = output / "long_protocol"
-    destination.mkdir()
-    np.savez_compressed(destination / "recordings.npz", time_ms=times, soma_mv=voltage,
-                        root_ids=np.asarray(ids), spike_times_ms=spike_times, spike_root_ids=spike_roots)
+    run.save_population(ids, times, voltage, spike_times, spike_roots)
     summary = {
         "neurons": len(ids), "segments": len(ids), "threads": threads,
         "duration_ms": spec["duration"], "dt_ms": DT, "record_interval_ms": DT * STRIDE,
         "solver": model["solver"], "solver_version": neuron.__version__, "point_model_parameters": parameters,
-        "anatomical_contact_count": pairs.total(), "directed_pairs": len(pairs),
+        "anatomical_contact_count": sum(pairs.values()), "directed_pairs": len(pairs),
         "conductance_us": spec["weight"], "recorded_neuronal_spikes": len(spike_times),
         "synapse_parameters": {"rise_ms": RISE_MS, "decay_ms": DECAY_MS, "delay_ms": DELAY_MS,
                                "excitatory_reversal_mv": REVERSALS[0], "inhibitory_reversal_mv": REVERSALS[1]},
         "stimulus": {"cells": spec["stimulate"], "amplitude_na": spec["amplitude"],
                      "onset_ms": spec["onset"], "duration_ms": spec["pulse"]},
     }
-    (destination / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    run.save_summary(**summary)

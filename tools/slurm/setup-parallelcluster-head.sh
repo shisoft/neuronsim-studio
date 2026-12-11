@@ -29,7 +29,9 @@ if [[ ! -d /opt/parallelcluster || ! -x /opt/slurm/bin/sbatch ]] ||
     exit 1
 fi
 
-runuser -u "$service_user" -- test -r "$studio/studio/server.py"
+runuser -u "$service_user" -- test -x /usr/local/bin/neuronsim-studio
+command -v unzip >/dev/null
+runuser -u "$service_user" -- test -r "$studio/web/index.html"
 runuser -u "$service_user" -- test -r "$config"
 runuser -u "$service_user" -- "$python" -c 'import neuron, numpy'
 
@@ -46,7 +48,7 @@ WorkingDirectory=$studio
 Environment=PATH=/opt/slurm/bin:/usr/local/bin:/usr/bin:/bin
 Environment=NEURON_MODULE_OPTIONS=-nogui
 Environment=NEURONSIM_STUDIO_CONFIG=$config
-ExecStart=$python -u -m studio.server --port 8770
+ExecStart=/usr/local/bin/neuronsim-studio --port 8770
 Restart=on-failure
 
 [Install]

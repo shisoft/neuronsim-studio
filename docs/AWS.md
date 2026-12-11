@@ -5,7 +5,7 @@
 | Component | Role |
 | --- | --- |
 | Studio frontend and storage host | Terminates HTTPS, authenticates users, proxies requests to Studio, and exports the persistent EBS-backed workspace over private NFS. |
-| ParallelCluster head | Runs the Python Studio service and Slurm controller. The template uses a 2-vCPU `t3.medium`. |
+| ParallelCluster head | Runs the Rust Studio service and Slurm controller. The template uses a 2-vCPU `t3.medium`. |
 | Slurm workers | Run NEURON and render videos. The production queue starts at zero and allows up to two on-demand `r7a.4xlarge` workers, each with 16 vCPUs and 128 GiB RAM. |
 
 A job gets one worker node. A second concurrent job can bring up another worker. After five idle minutes, Slurm initiates scale-down. The two heads stay online, so users can browse datasets and replay completed runs with zero workers.
@@ -38,7 +38,7 @@ Mount the data volume at your chosen persistent mount point and verify it with `
   runs/                       writable manifests, catalog state, logs and recordings
 ```
 
-Clone the Studio checkout into `code/NeuronSim-Studio`. Obtain the compatible NeuronSim engine, compiled model mechanisms, and prepared datasets separately. Build the engine environment **at its final absolute path** for the cluster OS. Verify it can import `neuron` and `numpy`. For propagation video, workers also need Pillow, a C++17 compiler, and FFmpeg with the `libx264` encoder.
+Clone the Studio checkout into `code/NeuronSim-Studio`. Obtain the compatible NeuronSim engine, compiled model mechanisms, and prepared datasets separately. Build the engine environment **at its final absolute path** for the cluster OS. Verify it can import `neuron` and `numpy`. Apply the Studio worker I/O patch to the NeuronSim engine on the writable storage host as described in [Run the Studio](../README.md#run-the-studio). For every simulation worker, stage the release build of `libneuronsim_worker.so` under `code/NeuronSim-Studio/target/release/`, readable by the service user. Build it for the worker OS and architecture and use CPython 3.11 or later. For propagation video, build the Rust renderer for the worker OS and architecture. On the writable storage host, stage it as `code/NeuronSim-Studio/target/release/neuronsim-video` with execute permission. Each worker needs `unzip`, the DejaVu Sans font (`fonts-dejavu-core` on Ubuntu), and FFmpeg with `libx264`. The renderer runs on the allocated worker.
 
 Configure the storage host's NFS server to export the exact three directories below to the cluster subnet. Replace `CLUSTER_SUBNET_CIDR` with the real CIDR before putting the entries in `/etc/exports.d/neuronsim.exports`. Keep the runs directory writable by the service user.
 
@@ -96,6 +96,15 @@ Create `/etc/neuronsim-executor.json` with the configuration below. Replace the 
 }
 ```
 
+Build the server on the executor head with a current stable Rust toolchain. Cargo writes build artifacts to local storage because the shared code mount is read-only. The service reads `web/` and launches worker scripts from its Studio working directory.
+
+```bash
+sudo apt-get install -y build-essential pkg-config libsqlite3-dev unzip
+cd /srv/neuronsim/code/NeuronSim-Studio
+cargo build --release --locked --target-dir /tmp/neuronsim-build
+sudo install -m 0755 /tmp/neuronsim-build/release/neuronsim-studio /usr/local/bin/neuronsim-studio
+```
+
 Run the installer on the executor head. It checks the engine and Slurm controller and installs a systemd unit running as `ubuntu`. [Service installer](../tools/slurm/setup-parallelcluster-head.sh)
 
 ```bash
@@ -126,7 +135,9 @@ For shared access, configure the frontend's HTTPS reverse proxy to authenticate 
 
 ## Release an application update
 
-From the operator workstation, use the [tracked release script](../tools/deploy/release.sh). Its defaults target the existing Ohio production deployment. **For another environment**, set `STUDIO_STORAGE_ID`, `STUDIO_EXECUTOR_ID`, `STUDIO_BACKEND_ORIGIN` and `STUDIO_HTTP_HOST` first. Supply the deployed and target Git revisions and the existing files being replaced.
+For a Rust server update, stage the target source revision on the storage host and build it on the executor head using step 4. Keep a copy of the previous executable and systemd unit for rollback. Confirm the Slurm queue is empty, install the new executable and rerun the service installer. Check the catalog, a completed replay and a short job before retiring the previous build. The existing host settings, state directory and recording paths carry over.
+
+For updates to existing web assets and worker scripts, use the [tracked release script](../tools/deploy/release.sh). Its defaults target the existing Ohio production deployment. **For another environment**, set `STUDIO_STORAGE_ID`, `STUDIO_EXECUTOR_ID`, `STUDIO_BACKEND_ORIGIN` and `STUDIO_HTTP_HOST` first. Supply the deployed and target Git revisions and the existing files being replaced.
 
 ```bash
 tools/deploy/release.sh check "$DEPLOYED_REV" "$TARGET_REV" web/app.js

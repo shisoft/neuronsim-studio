@@ -17,7 +17,7 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
   The Soma map colors each recorded cell by voltage and marks spikes from the last simulated millisecond.
 - **Compare** aligns saved recordings and shows the settings that differ. Rank cells by connectivity, response latency, spike count, or changes between runs.
 
-The first deployment target is Genoa, followed by one cloud HPC node. A Python backend submits jobs to Slurm and serves recorded results to a browser client with a rotatable canvas-based morphology viewer. Each run records its dataset revision, exact cell IDs, model and mechanism versions, stimulus, solver settings, and recording coverage. Reference recipes and their recordings are available in the browser alongside new experiments.
+The first deployment target is Genoa, followed by one cloud HPC node. A Rust backend submits jobs to Slurm and serves recorded results to a browser client with a rotatable canvas-based morphology viewer. Each run records its dataset revision, exact cell IDs, model and mechanism versions, stimulus, solver settings, and recording coverage. Reference recipes and their recordings are available in the browser alongside new experiments.
 
 ## Deployment
 
@@ -32,11 +32,27 @@ Follow the [AWS deployment guide](docs/AWS.md) to provision a ParallelCluster ex
 
 ## Run the Studio
 
-Use the Python environment from a NeuronSim checkout with NumPy and NEURON installed:
+From the Studio checkout, build the server with stable Rust and Cargo. On Linux, install a C toolchain, SQLite development headers (Ubuntu package `libsqlite3-dev`), `pkg-config`, and `unzip`. Keep NumPy and NEURON in the sibling engine checkout’s Python environment for simulation jobs.
 
 ```bash
-../NeuronSim/.venv/bin/python -m studio.server --port 8767
+cargo build --release --locked --target-dir target
+./target/release/neuronsim-studio --port 8767
 ```
+
+The build also produces `target/release/libneuronsim_worker.so` for Linux workers with CPython 3.11 or later. Studio calls this Rust library once to verify the manifest and prepare its dataset selection. Sweep variants share immutable selected tables and keep their own stimulus and probe settings. NEURON continues to own model execution and voltage pointers. Rust samples the exposed buffers and writes the NPZ recordings.
+
+Apply the [Studio I/O hooks](tools/deploy/studio-worker-io.patch) and [cell import hook](tools/deploy/studio-cell-import.patch) to a compatible sibling engine checkout before starting jobs. From the Studio checkout:
+
+```bash
+for patch_file in "$PWD"/tools/deploy/{studio-worker-io,studio-cell-import}.patch; do
+    if ! git -C ../NeuronSim apply --reverse --check "$patch_file" 2>/dev/null; then
+        git -C ../NeuronSim apply --check "$patch_file" && git -C ../NeuronSim apply "$patch_file" || exit 1
+    fi
+done
+../NeuronSim/.venv/bin/python tests/worker_contract.py
+```
+
+Run `python3 tests/server_contract.py target/release/neuronsim-studio` to exercise the HTTP API with a temporary dataset, saved recordings and simulated Slurm commands.
 
 Open `http://127.0.0.1:8767`. With the original local checkout layout, Studio discovers the two datasets and four saved references automatically. Local jobs run one at a time. To use Slurm or change file paths, set `NEURONSIM_STUDIO_CONFIG` to a JSON configuration file based on [the example](docs/studio.example.json). Start the server on the Slurm node and reach it through an SSH loopback tunnel.
 
@@ -44,15 +60,17 @@ The current browser workflow supports the Minnie column and L2/3 archive with th
 
 Studio listens on loopback by default. To enable access on a trusted LAN, set `listen_addresses` to `["127.0.0.1", "192.168.10.239"]` and `trusted_clients` to `["192.168.10.0/24"]` in the host configuration. Use the configured IP in the browser URL. Everyone on an allowed subnet can manage datasets and jobs because Studio assumes trusted users.
 
-The downloaded model uses the existing `rerun.py` adapter alongside its compiled mechanism library and `cell_no_field.py`. Configure that path on each host. For a published-only workspace, leave `custom_launcher` unset.
+The downloaded model uses Studio’s morphology entry point with its existing `rerun.py` biophysics profile, compiled mechanisms and `cell_no_field.py`. See the downloaded runtime in the [host configuration example](docs/studio.example.json).
 
 Explore reads Layer 2/3 synapse endpoints from `L23_all.csv`. For a prepared Minnie dataset, install a matching `column/synapses.csv.gz` with one row per contact, exact `pre_pt_root_id` and `post_pt_root_id`, and `pre_pt_position_x` through `post_pt_position_z` in nanometers. The Genoa copy uses endpoints from the Minnie v943 materialization, matched to the column’s existing per-pair contact counts. Studio displays the original endpoint coordinates in the SWC’s micrometer coordinate space.
 
 ## Manage datasets and models
 
+The [Python model interface guide](docs/MODEL_INTERFACE.html) covers the worker entry point, native recording helpers, existing adapters and registration of a custom solver.
+
 Open **Catalog** to register prepared datasets and model entries, edit names and notes, and archive or restore revisions. Dataset registration links a folder on the compute host. Use the prepared Minnie layout or a layer archive containing `L23_all.csv` and `SWC_L23/`. The host can set `dataset_roots` to the approved intake directories. Studio defaults to the parent folders of the configured datasets.
 
-Model entries point to a runtime already installed on the host. The published ModelDB profile and configured downloaded mechanisms appear by default. To offer another downloaded-style runtime, have the host operator add an entry such as `"custom-v2": {"name": "Custom v2", "launcher": "/path/to/v2/rerun.py"}` under `model_runtimes` in the [host configuration](docs/studio.example.json). Its launcher must implement the same `load_custom_model` and `annotate` interface as the existing custom launcher, with its compiled mechanisms and `cell_no_field.py` alongside it.
+Each installed runtime has an `entrypoint` that implements `simulate(run)`. Under `model_runtimes`, use an absolute Python file path for a new model, or use `studio/morphology_model.py` with a separate absolute `profile` path for a Mark-style biophysics profile. Install dependencies, restart Studio, and select the runtime when registering a model revision. Existing launcher configurations remain supported.
 
 Register a new entry when the dataset revision or runtime changes. Archiving removes an entry from new experiments and keeps saved runs available. The catalog persists as `catalog.json` in the configured Studio state directory.
 

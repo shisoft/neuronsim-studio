@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Python model interface · NeuronSim Studio</title>
+<style>
+:root{color-scheme:light;--ink:#183238;--accent:#006776;--line:#c9dbda}*{box-sizing:border-box}body{margin:0;background:#f4f8f7;color:var(--ink);font:1rem/1.6 system-ui,sans-serif}main{max-width:54rem;margin:auto;padding:2rem 1.25rem 5rem}header,section{border-bottom:1px solid var(--line);padding:1rem 0}h1,h2{line-height:1.2}h1{font-size:clamp(2rem,6vw,3.3rem);margin:.35em 0}h2{margin-bottom:.4em}a{color:var(--accent)}nav{display:flex;flex-wrap:wrap;gap:1rem}pre{padding:1rem;background:#142e33;color:#e4f6f3;border-radius:.4rem;overflow-x:auto}code{font-family:ui-monospace,monospace;font-size:.91em}dt{font-weight:650;margin-top:.7em}dd{margin:.1em 0 .7em}footer{padding-top:1rem}@media print{body{background:white}nav{display:none}pre{white-space:pre-wrap;color:black;background:#eee}}
+</style></head><body><main><header>
+<h1>Python model interface</h1>
+<p>A Studio job calls <code>simulate(run)</code> once. The adapter controls cell construction, mechanisms, connectivity, stimulation, spike detection and integration. Studio provides the selected data, allocated threads and a destination for replay.</p>
+<nav aria-label="Contents"><a href="#author">Write an adapter</a><a href="#record">Record</a><a href="#register">Register</a><a href="#models">Existing models</a><a href="#execution">Execution</a></nav></header>
+<section id="author"><h2>Write an adapter</h2>
+<p>A module-level function is sufficient. This example wraps a model author's existing solver. <code>solve_network</code> below represents that solver and its return values. The Python module can also call NEURON directly or implement its own stepping loop.</p>
+<pre><code>from my_model import solve_network
+
+def simulate(run):
+    ids = run.experiment["simulate"]
+    traces = solve_network(
+        cells=dict(run.selected_morphologies()),
+        inputs=run.prepared_dataset,
+        experiment=run.experiment,
+        parameters=run.overrides,
+        threads=run.threads,
+    )
+    run.save_population(ids, traces.time_ms, traces.voltage_in_id_order,
+                        traces.spike_times_ms, traces.spike_cell_ids)
+    run.save_summary(solver="My model", neurons=len(ids),
+                     duration_ms=run.experiment["duration"])</code></pre>
+<dl><dt><code>run.experiment</code></dt><dd>Resolved job settings. <code>simulate</code>, <code>stimulate</code> and <code>branches</code> contain exact cell ID strings. <code>duration</code>, <code>onset</code> and <code>pulse</code> are in ms, <code>amplitude</code> in nA and <code>weight</code> in µS. The propagation-video flag and optional compartment target are also available here.</dd>
+<dt><code>run.prepared_dataset</code> and <code>run.selected_morphologies()</code></dt><dd>A filtered input directory and an iterator of (cell ID, SWC path) pairs. For a custom adapter the Minnie edge table is <code>edges.csv</code>. The prepared archive table is <code>L23_all.csv</code>. Read these inputs without modifying them because sweep variants can share files.</dd>
+<dt><code>run.threads</code>, <code>run.runtime</code>, <code>run.dataset_kind</code> and <code>run.overrides</code></dt><dd>The worker allocation, installed runtime ID, dataset format and validated revision overrides. The adapter owns its model defaults. Studio's experiment form exposes the parameters registered in its catalog schema.</dd>
+<dt><code>run.manifest</code>, <code>run.output</code> and <code>run.results</code></dt><dd>The full job snapshot, attempt workspace and replay directory. Use the workspace for model-specific intermediate files. Return after outputs have been finalized. Raise an exception to fail the attempt.</dd></dl></section>
+<section id="record"><h2>Record for replay</h2>
+<p><code>save_population</code> takes absolute membrane voltage in mV with one row per supplied cell ID and one column per sample time. Include each selected cell exactly once. Pass spike times in ms with matching cell IDs, or two empty sequences for a silent run. Emit the model's spike events directly, especially for threshold-and-reset models such as LIF.</p>
+<p>For a fixed-step NEURON network that has registered its spike sources with <code>ParallelContext</code>, set <code>h.dt</code>, then attach the recorder before initialization. The cells mapping uses dataset ID strings as keys. Each value exposes <code>soma[0]</code> and its registered integer <code>gid</code>.</p>
+<pre><code>h.dt = run.manifest["dt_ms"]
+with run.record(cells, pc=pc):
+    h.finitialize(initial_voltage_mv)
+    h.continuerun(run.experiment["duration"])
+run.save_summary(solver="NEURON", neurons=len(cells),
+                 duration_ms=run.experiment["duration"])</code></pre>
+<p>The helper holds NEURON vectors during the solve and writes the population archive on successful context exit. Models with their own recording buffers can call <code>save_population</code> directly. Built-in morphology runners also use <code>run.io</code> for native geometry and branch output. Branch rows must stay aligned with the actual segment geometry after discretization. A model can write extra outputs alongside its replay files.</p>
+<p>Standard playback reads <code>long_protocol/recordings.npz</code> and <code>summary.json</code>. The population archive contains <code>time_ms</code>, <code>root_ids</code>, <code>soma_mv</code>, <code>spike_times_ms</code> and <code>spike_root_ids</code>. Existing archive recordings retain their historical layout. The standard replay viewer currently requires a population voltage matrix.</p></section>
+<section id="register"><h2>Register a runtime</h2><p>Install the adapter and its dependencies on the worker, with the launcher visible at the configured path on both the Studio head and workers. Add the following entry to the host configuration, restart Studio and register a model revision in Catalog. Studio loads the launcher's <code>simulate</code> function inside the job process.</p>
+<pre><code>{
+  "model_runtimes": {
+    "my-model": {
+      "name": "My model",
+      "sources": ["my_model.py"],
+      "entrypoint": "/shared/models/my-model/adapter.py"
+    }
+  }
+}</code></pre>
+<p>Every runtime entry point implements <code>simulate(run)</code>. An absolute Python file path selects your implementation. To reuse Studio’s reconstructed-cell adapter with an existing Mark-style profile, set <code>"entrypoint": "studio/morphology_model.py"</code> and <code>"profile": "/shared/models/marks/rerun.py"</code>. The profile supplies biophysics to that adapter. Previous launcher configurations are translated at startup.</p><p>Optional boolean fields under <code>capabilities</code> are <code>branch_voltage</code>, <code>propagation_video</code> and <code>target_compartments</code>. Each defaults to false for a new Python adapter. Enable a feature when the adapter implements it. Branch and video requests also require a compatible dataset. The launcher and files explicitly listed under <code>sources</code> are included in new job provenance. Install any additional external packages consistently across workers.</p></section>
+<section id="models"><h2>How the installed models use it</h2><dl>
+<dt>Mark's downloaded model</dt><dd>The shared morphology adapter invokes the existing profile launcher and annotation hook. Mark's original cell classes, channel files and standalone experiment stay usable. Studio preserves its existing dataset-specific wiring and simulation paths.</dd>
+<dt>Published ModelDB 241165</dt><dd>The morphology adapter invokes the installed published profile and dataset runner. A Minnie run can request branch recordings and propagation video.</dd>
+<dt>Hodgkin–Huxley</dt><dd>The point preset uses NEURON's single-compartment solver. The multicompartment preset builds reconstructed cables and applies the H–H profile through the morphology adapter.</dd>
+<dt>Leaky integrate-and-fire</dt><dd>The point adapter runs the existing single-thread NEURON integration and Python threshold/reset loop, and saves the emitted spikes.</dd></dl></section>
+<section id="execution"><h2>Local and Slurm execution</h2><p>Rust validates the experiment, snapshots the job and starts the same Python worker locally or through Slurm. In the worker, Python calls the Rust extension for dataset preparation and recording I/O. NEURON handles integration for the installed models. The shared Rust worker verifies input files with up to four readers and filters connectivity in bounded record batches. Point-model contact totals retain first-seen pair order. After simulation it samples independent voltage rows and converts branch voltages in bounded batches before writing them in replay order. These operations use the job’s CPU allocation. The adapter receives one solver process and its allocated thread count. For reconstructed-cell jobs with multiple cells and CPUs, Studio pipelines SWC validation and NEURON Import3D across helper processes. The solver owns the final sections, applies the model profile and connects cells in their original order. Sweep variants are independent jobs.</p>
+<p>For multi-CPU propagation videos, the solver binds live voltage pointers while a Rust subprocess projects immutable section geometry. Rust rasterizes independent horizontal bands and sends frames to FFmpeg in recording order.</p>
+<p>The separate pre-sharded Minnie MPI runner supports population recordings. Multi-node execution of a single network and distributed branch recording through this Python adapter interface remain future work.</p></section>
+<footer><a href="../studio/model_api.py">Run context and protocol</a> · <a href="../studio/engine.py">Worker dispatch</a> · <a href="../studio/worker_io.py">Rust recording bindings</a></footer></main></body></html>

@@ -1,6 +1,5 @@
 {
   "engine": "/absolute/path/to/NeuronSim",
-  "custom_launcher": "/absolute/path/to/custom-model/rerun.py",
   "data": {
     "minnie": "/absolute/path/to/Minnie/data",
     "l23": "/absolute/path/to/layer-archive"
@@ -20,5 +19,17 @@
   "dataset_roots": [
     "/absolute/path/to/prepared-dataset-intake"
   ],
-  "model_runtimes": {}
+  "model_runtimes": {
+    "downloaded": {
+      "entrypoint": "studio/morphology_model.py",
+      "profile": "/absolute/path/to/custom-model/rerun.py"
+    },
+    "my-model": {
+      "name": "My model",
+      "entrypoint": "/shared/models/my-model/adapter.py",
+      "sources": [
+        "my_model.py"
+      ]
+    }
+  }
 }
