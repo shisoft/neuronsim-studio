@@ -30,6 +30,7 @@ struct Capture {
     targets: HashSet<String>,
     onset: f64,
     pulse: f64,
+    field_v_m: Option<[f32; 3]>,
 }
 struct Cell {
     index: usize,
@@ -77,6 +78,7 @@ fn render(work: &Path, results: &Path, threads: usize) -> Result<()> {
         .num_threads(threads.saturating_sub(encoder_threads).max(1))
         .build()?;
     let legend = Legend::new(scene.scale)?;
+    let field = capture.field_v_m.map(legend::FieldIndicator::new).transpose()?;
     let path = results.join("recordings.npz");
     let times = Array::load(&path, "time_ms")?.vector()?;
     let roots = Array::load(&path, "root_ids")?.ids()?;
@@ -192,6 +194,9 @@ fn render(work: &Path, results: &Path, threads: usize) -> Result<()> {
                 marker(&mut pixels, p, r, diamond, color);
             }
             legend.draw_scale(&mut pixels);
+            if let Some(indicator) = &field {
+                indicator.draw(&mut pixels, t >= capture.onset && t < capture.onset + capture.pulse);
+            }
             stdin.write_all(pixels.as_flattened())?;
             if frame % 100 == 0 || frame + 1 == capture.times.len() {
                 println!(

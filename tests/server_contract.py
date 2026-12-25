@@ -144,6 +144,27 @@ def exercise(binary):
             call("/api/estimate", spec, headers={"Origin": "https://different.example"}, status=403)
             call("/api/estimate", {**spec, "threads": 2}, status=400)
             catalog = call("/api/catalog")
+            by_runtime = {m["runtime"]: m for m in catalog["models"]}
+            assert by_runtime["published"]["cable_settings"] and by_runtime["published"]["simulation_temperature"]
+            assert by_runtime["hh"]["simulation_temperature"] and not by_runtime["hh"]["cable_settings"]
+            assert not by_runtime["lif"]["simulation_temperature"] and not by_runtime["lif"]["cable_settings"]
+            cable = {**spec, "model": "hh-multicompartment", "compartment_grid": "full_d_lambda", "simulation_temperature_c": 6.3}
+            assert by_runtime["published"]["extracellular_field"]
+            assert by_runtime["hh-multicompartment"]["extracellular_field"]
+            assert not by_runtime["lif"]["extracellular_field"] and not by_runtime["hh"]["extracellular_field"]
+            field = {**cable, "stimulate": [], "amplitude": 0, "field_v_m": [0, -2, 1]}
+            assert "field" in call("/api/estimate", field)["job_name"]
+            for invalid in [{"threads": 2}, {"field_v_m": [0, 0, 0]}, {"field_v_m": [1, 2]},
+                            {"amplitude": 1}, {"stimulate": CELLS[:1]}, {"model": "lif"}]:
+                call("/api/estimate", {**field, **invalid}, status=400)
+            assert "6.3 °C" in call("/api/estimate", cable)["job_name"]
+            call("/api/estimate", {**cable, "compartments_per_cell": 2708}, status=400)
+            call("/api/estimate", {**cable, "simulation_temperature_c": 51}, status=400)
+            call("/api/estimate", {**cable, "compartment_grid": "invalid"}, status=400)
+            call("/api/estimate", {**cable, "model": "hh"}, status=400)
+            call("/api/estimate", {**spec, "model": "hh", "simulation_temperature_c": 12})
+            call("/api/estimate", {**spec, "simulation_temperature_c": 12}, status=400)
+            call("/api/estimate", {**custom, "simulation_temperature_c": 12}, status=400)
             inventory = call("/api/catalog/manage")
             entries = {r["id"]: r for r in inventory["runtimes"]}
             for key in ("hh", "lif", "published", "hh-multicompartment", "example", "legacy-python", "legacy-profile", "profile-example"):
@@ -168,10 +189,15 @@ def exercise(binary):
             assert catalog["example"]["experiment"]["threads"] == 16
             call("/api/sweeps", {"experiment": {**spec, "model":"hh"}, "axes":{"threads":[1,2]}}, status=400)
             call("/api/estimate", {**spec, "model":"hh", "threads":24})
-            sweep = call("/api/sweeps", {"experiment": spec, "axes": {"amplitude": [1, 2]}}, status=201)
+            call("/api/estimate", {**spec, "dt_ms":0.017}, status=400)
+            call("/api/estimate", {**custom, "dt_ms":0.0125}, status=400)
+            sweep = call("/api/sweeps", {"experiment": {**spec, "dt_ms":0.0125}, "axes": {"amplitude": [1, 2]}}, status=201)
             a, b = sweep["runs"]
             run = "/api/runs/" + a
             assert call(run + "/status")["state"] == "PENDING"
+            manifest = json.loads((state / a / "manifest.json").read_text())
+            assert manifest["dt_ms"] == manifest["experiment"]["dt_ms"] == 0.0125
+            assert manifest["record_interval_ms"] == 0.1
             receipt = json.loads((state / a / "slurm/job.json").read_text())
             assert receipt["namespace"] == "contract-test"
             assert call(run + "/cancel", {})["state"] == "CANCELLED"
@@ -180,6 +206,10 @@ def exercise(binary):
             assert retry["retry_of"] == a and retry["sweep"]["attempt"] == 2
             call(run + "/retry", {}, status=400)
             assert {r["id"] for r in call("/api/runs")} == {a, b, retry["id"]}
+            cable_run = call("/api/runs", cable, status=201)
+            cable_manifest = json.loads((state / cable_run["id"] / "manifest.json").read_text())
+            assert cable_manifest["experiment"]["compartment_grid"] == "full_d_lambda"
+            assert cable_manifest["experiment"]["simulation_temperature_c"] == 6.3
             submitted = call("/api/runs", custom, status=201)
             snapshot = call("/api/runs/" + submitted["id"] + "/manifest.json")
             if isinstance(snapshot, bytes):

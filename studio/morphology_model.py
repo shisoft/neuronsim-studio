@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import sys
 
+import numpy as np
+
 if __package__:
     from .cell_import import parallel_import
     from . import hh_morphology
@@ -32,6 +34,28 @@ def allocate_compartments(sections, target):
     return sum(section.nseg for section in sections)
 
 
+def apply_field(h, cells, spec):
+    """Apply a uniform field in dataset coordinates using the xtra mechanism."""
+    field = np.asarray(spec["field_v_m"])
+    for section in cells.sections:
+        section.insert("extracellular")
+        section.insert("xtra")
+        arc = np.array([section.arc3d(i) for i in range(section.n3d())])
+        if not len(arc) or arc[-1] <= 0:
+            raise ValueError(f"Missing field coordinates for {section.name()}")
+        xyz = np.array([[section.x3d(i), section.y3d(i), section.z3d(i)]
+                        for i in range(len(arc))])
+        potential = -0.001 * (xyz @ field)  # µm × V/m to mV
+        for segment in section:
+            h.setpointer(segment._ref_e_extracellular, "ex", segment.xtra)
+            segment.xtra.es = np.interp(segment.x * arc[-1], arc, potential)
+    onset = spec["onset"]
+    times = h.Vector([0, onset, onset + spec["pulse"]])
+    scale = h.Vector([0, 1, 0])
+    scale.play(h._ref_stim_xtra, times)
+    return times, scale
+
+
 def simulate(run):
     manifest, output, threads = run.manifest, run.output, run.threads
     spec, runtime, overrides = run.experiment, run.runtime, run.overrides
@@ -39,6 +63,10 @@ def simulate(run):
     engine, source = Path(manifest["engine"]), Path(manifest["data"])
     roots = set(spec["simulate"])
     compartment_target = spec.get("compartments_per_cell")
+    full_grid = spec.get("compartment_grid") == "full_d_lambda"
+    temperature = spec.get("simulation_temperature_c")
+    if full_grid and compartment_target is not None:
+        raise ValueError("An explicit compartment target cannot be used with full d_lambda")
     from neuronsim import config, network, simulation
 
     preset = config.PARAMETERS
@@ -46,7 +74,11 @@ def simulate(run):
     load_model = network.load_published_model
     is_hh_morphology = runtime == hh_morphology.RUNTIME
     if is_hh_morphology:
+        if temperature is not None:
+            overrides = {**overrides, "temperature_c": temperature}
         def load_model(h, neuron):
+            if spec.get("field_v_m"):
+                neuron.load_mechanisms(str(engine / "vendor/aberra2018/mechanisms"))
             return hh_morphology.load_profile(h, neuron, overrides)
 
         preset = replace(preset, temperature_c=hh_morphology.PARAMETERS["temperature_c"])
@@ -65,7 +97,7 @@ def simulate(run):
         simulation.PROFILE = profile_path.with_name("cell_no_field.py")
 
     compartments = {}
-    if overrides or compartment_target is not None:
+    if overrides or compartment_target is not None or full_grid:
         def load_with_options(h, neuron):
             source_manifest, base_profile = load_model(h, neuron)
 
@@ -77,6 +109,15 @@ def simulate(run):
                     base_profile.biophys(cell)
                     if not is_hh_morphology:
                         apply_overrides(h, cell, overrides)
+                    if full_grid:
+                        # Finalize the grid after regional cable properties but before contact placement.
+                        for section in cell.sections:
+                            length = h.lambda_f(100.0, sec=section)
+                            section.nseg = 2 * int((section.L / (0.01 * length) + 0.999) / 2) + 1
+                        compartments[cell.cell_id] = {
+                            section.name().split(".")[-1]: int(section.nseg)
+                            for section in cell.sections
+                        }
 
             return source_manifest, Profile()
 
@@ -86,8 +127,14 @@ def simulate(run):
 
     kind = manifest.get("dataset_kind", spec["dataset"])
     if kind in {"l23", "cortical-archive"}:
-        import run_l23
-
+        # A profile may prepend a legacy checkout to sys.path.
+        launcher = importlib.util.spec_from_file_location(
+            "studio_pinned_run_l23", engine / "tools" / "run_l23.py"
+        )
+        if launcher is None or launcher.loader is None:
+            raise RuntimeError("Cannot load the pinned cortical archive launcher")
+        run_l23 = importlib.util.module_from_spec(launcher)
+        launcher.loader.exec_module(run_l23)
         run_l23.ROOT = engine
         inputs = output / "_inputs"
         def choose(valid, _contacts, _limit):
@@ -102,6 +149,8 @@ def simulate(run):
                     "--output", str(output / "long_protocol"), "--threads", str(threads),
                     "--duration", str(spec["duration"]), "--amplitude", str(spec["amplitude"]),
                     "--synaptic-weight", str(spec["weight"]), "--max-cells", "0"]
+        if temperature is not None:
+            sys.argv.extend(("--temperature-c", str(temperature)))
         if kind == "cortical-archive":
             sys.argv.extend(("--cell-classes", str(inputs / "cells.csv")))
         prepared = json.loads((inputs / "selection.json").read_text())
@@ -123,14 +172,18 @@ def simulate(run):
         inputs = output / "_inputs"
         stimulus = inputs / "stimulus.json"
         branch = inputs / "branch_roots.json"
-        settings = replace(preset, contact_conductance_us=spec["weight"])
+        dt = manifest.get("dt_ms", preset.dt_ms)
+        stride = round(manifest.get("record_interval_ms", 0.1) / dt)
+        settings = replace(preset, contact_conductance_us=spec["weight"],
+                           dt_ms=dt, record_stride=stride,
+                           temperature_c=preset.temperature_c if temperature is None else temperature)
         network.PARAMETERS = simulation.PARAMETERS = settings
         if spec.get("propagation_video"):
             if __package__:
                 from .propagation_video import install as install_video
             else:
                 from propagation_video import install as install_video
-            install_video(simulation, output, settings)
+            install_video(simulation, output, settings, spec.get("field_v_m"))
         simulation.make_protocols = lambda _args, cells: [
             config.Protocol("long_protocol", cells, spec["amplitude"], spec["onset"],
                             spec["pulse"], spec["duration"])
@@ -140,20 +193,57 @@ def simulate(run):
                            "--threads", str(threads), "--stimulus-reference", str(stimulus),
                            "--branch-roots", str(branch), "--inhibition"])
         build = simulation.build_cells
+        field_vectors = []
+        if spec.get("field_v_m"):
+            # Record every exposed cell as stimulated, with zero injected current.
+            simulation.select_stimulated_cells = lambda *args: sorted(roots)
 
         def build_cells(*args, **kwargs):
             print("Studio stage: building", flush=True)
             paths = [source / "reconstructions/swc" / f"{root}.swc" for root in sorted(roots)]
             with parallel_import(paths, threads):
-                return build(*args, **kwargs)
+                cells = build(*args, **kwargs)
+            if spec.get("field_v_m"):
+                from neuron import h
+                field_vectors.extend(apply_field(h, cells, spec))
+            return cells
 
         simulation.build_cells = build_cells
         simulation.run(args, recorders=worker_io.recording_types())
     print("Studio stage: saving", flush=True)
     if custom:
         custom.annotate(output)
+    if spec.get("field_v_m"):
+        path = run.results / "summary.json"
+        summary = json.loads(path.read_text())
+        summary["stimulus"]["field_v_m"] = spec["field_v_m"]
+        summary["assumptions"] = [
+            item.replace("No extracellular field is applied.", "")
+            for item in summary["assumptions"]
+            if "No extracellular stimulus is applied" not in item
+        ]
+        summary["assumptions"].append("A uniform extracellular field is applied to all cells using xtra.")
+        path.write_text(json.dumps(summary, indent=2) + "\n")
     if is_hh_morphology:
         hh_morphology.annotate(output, overrides)
+    if full_grid or temperature is not None:
+        summary_path = run.results / "summary.json"
+        summary = json.loads(summary_path.read_text())
+        if temperature is not None:
+            summary["temperature_c"] = temperature
+            summary["assumptions"] = [item for item in summary.get("assumptions", [])
+                                      if not item.startswith(("Temperature is the published", "NEURON global temperature"))]
+        if full_grid:
+            summary["discretization"] = "Full d_lambda: 100 Hz, d_lambda 0.01, odd nseg per section"
+            summary["compartment_grid"] = "full_d_lambda"
+            if "original_wrapper_discretization" in summary:
+                summary["original_wrapper_discretization"] = False
+            counts = {root: sum(sections.values()) for root, sections in compartments.items()}
+            if set(counts) != roots or sum(counts.values()) != summary.get("segments"):
+                raise RuntimeError("Full-grid section counts differ from solver counts")
+            summary["per_section_nseg"] = compartments
+            summary["compartments_by_cell"] = counts
+        summary_path.write_text(json.dumps(summary, indent=2) + "\n")
     if compartment_target is not None:
         summary_path = run.results / "summary.json"
         summary = json.loads(summary_path.read_text())

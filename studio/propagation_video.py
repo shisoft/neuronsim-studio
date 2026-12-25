@@ -81,7 +81,7 @@ class VoltageCapture:
             self.pc.psolve(stop)
 
 
-def install(simulation, output, settings):
+def install(simulation, output, settings, field_v_m=None):
     run = simulation.run_protocol
     shared = Path(__file__).resolve().parents[1] / "target/release/neuronsim-video"
     renderer = os.environ.get("NEURONSIM_VIDEO_RENDERER") or (
@@ -116,6 +116,9 @@ def install(simulation, output, settings):
                          for root in capture.roots}
                 manifest = dict(times=capture.times, compartments=capture.count, somas=somas,
                                 targets=list(protocol.cells), onset=protocol.onset_ms, pulse=protocol.pulse_ms)
+                if field_v_m:
+                    manifest["field_v_m"] = field_v_m
+                    manifest["targets"] = []
                 (work / "capture.json").write_text(json.dumps(manifest, allow_nan=False))
                 print("Studio stage: rendering", flush=True)
                 subprocess.run([renderer, work, folder / protocol.label, str(shared["threads"])],

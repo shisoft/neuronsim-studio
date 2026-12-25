@@ -263,7 +263,8 @@ impl App {
         }
         let targets = strings(&v["stimulate"]).count();
         let probes = strings(&v["branches"]).count();
-        if targets == 0
+        let field = &b["field_v_m"];
+        if (targets == 0 && field.is_null())
             || strings(&v["stimulate"])
                 .chain(strings(&v["branches"]))
                 .any(|r| !roots.contains(r))
@@ -293,8 +294,31 @@ impl App {
         if video && (!d.minnie || !self.model_supports(runtime, "propagation_video")) {
             return bad("Propagation video requires a Minnie dataset and a multicompartment model");
         }
+        let cable = self.runtime(runtime)["entrypoint"] == "studio/morphology_model.py";
+        let grid = b.get("compartment_grid").and_then(V::as_str).unwrap_or("model_default");
+        let temperature = &b["simulation_temperature_c"];
+        if (!b["compartment_grid"].is_null() && !b["compartment_grid"].is_string())
+            || !matches!(grid, "model_default" | "full_d_lambda")
+        {
+            return bad("Choose a valid compartment grid");
+        }
+        if !cable && grid != "model_default" {
+            return bad("This model does not support a compartment grid");
+        }
+        if !cable && runtime != "hh" && !temperature.is_null() {
+            return bad("This model does not support simulation temperature");
+        }
+        if grid == "full_d_lambda" {
+            v["compartment_grid"] = json!(grid);
+        }
+        if !temperature.is_null() {
+            v["simulation_temperature_c"] = json!(num(temperature, 0., 50., "Simulation temperature")?);
+        }
         let target = &b["compartments_per_cell"];
         if !target.is_null() {
+            if grid == "full_d_lambda" {
+                return bad("A full d_lambda grid cannot be combined with a target compartment count");
+            }
             if !self.model_supports(runtime, "target_compartments") {
                 return bad("This model does not support a compartment target");
             }
@@ -310,7 +334,24 @@ impl App {
         if (duration * 10. - (duration * 10.).round()).abs() > 1e-9 {
             return bad("Duration must align with the 0.1 ms recording grid");
         }
-        let max_threads = if runtime == "lif" {
+        if !field.is_null() {
+            if !d.minnie || !self.supports_field(runtime) {
+                return bad("Extracellular fields require a supported multicompartment model and a Minnie dataset");
+            }
+            let components = field.as_array().filter(|a| a.len() == 3)
+                .ok_or_else(|| ApiError(400, "Enter X, Y and Z field components in V/m".into()))?;
+            for component in components {
+                num(component, -1000., 1000., "Field component (V/m)")?;
+            }
+            if components.iter().all(|v| v.as_f64() == Some(0.)) {
+                return bad("Enter a nonzero electric field");
+            }
+            if targets != 0 || b["amplitude"].as_f64() != Some(0.) {
+                return bad("Field stimulation applies to all cells and requires zero injected current");
+            }
+            v["field_v_m"] = field.clone();
+        }
+        let max_threads = if runtime == "lif" || !field.is_null() {
             1
         } else {
             self.max_threads()
@@ -325,6 +366,15 @@ impl App {
             )?,
             "Threads",
         )?;
+        let dt = num(
+            b.get("dt_ms").unwrap_or(&json!(0.025)),
+            0.00625,
+            0.025,
+            "Timestep",
+        )?;
+        if dt != 0.025 && (!d.minnie || !self.timestep_options(runtime).contains(&dt)) {
+            return bad("Unsupported timestep for this dataset and model");
+        }
         let onset = if d.minnie {
             num(
                 b.get("onset").unwrap_or(&json!(0)),
@@ -338,7 +388,7 @@ impl App {
         let pulse = if d.minnie {
             num(
                 b.get("pulse").unwrap_or(&json!(1)),
-                0.025,
+                dt,
                 duration,
                 "Pulse duration",
             )?
@@ -364,6 +414,7 @@ impl App {
             v,
             &json!({
                 "duration": duration,
+                "dt_ms": dt,
                 "onset": onset,
                 "pulse": pulse,
                 "threads": threads,
@@ -386,8 +437,20 @@ impl App {
                     changes.push(format!("{label} {}{unit}", v[k].as_f64().unwrap()))
                 }
             }
+            if !field.is_null() {
+                changes.push(format!("field {field} V/m"));
+            }
+            if dt != 0.025 {
+                changes.push(format!("dt {dt} ms"));
+            }
             if v["model"] != defaults["model"] {
                 changes.push(format!("model {} ({})", s(&m["name"]), s(&m["revision"])))
+            }
+            if grid == "full_d_lambda" {
+                changes.push("full d_lambda grid".into());
+            }
+            if let Some(value) = v["simulation_temperature_c"].as_f64() {
+                changes.push(format!("{value} °C"));
             }
             if !target.is_null() {
                 changes.push(format!("{} compartments/cell", v["compartments_per_cell"]))
@@ -405,6 +468,9 @@ impl App {
                     usize::from(d.minnie && self.model_supports(runtime, "branch_voltage")),
                 ),
             ] {
+                if k == "stimulate" && !field.is_null() {
+                    continue;
+                }
                 let n = strings(&v[k]).count();
                 if n != expected {
                     changes.push(format!("{n} {label}"))
@@ -580,6 +646,11 @@ impl App {
         }
         let (_, mut models, libs) = self.files(runtime)?;
         models.extend(libs);
+        if runtime == "hh-multicompartment" && !v["field_v_m"].is_null() {
+            let mechanisms = engine.join("vendor/aberra2018/mechanisms");
+            models.push(mechanisms.join("xtra.mod"));
+            models.push(mechanisms.join("x86_64/libnrnmech.so"));
+        }
         let mut code = [
             "engine.py",
             "provenance.py",
@@ -651,7 +722,7 @@ impl App {
             "model_sha256": if package_hashes.is_null(){hashes(models,None)?}else{package_hashes},
             "code_sha256": hashes(code,None)?,
             "topology": d.topology(&v["simulate"])?,
-            "dt_ms": 0.025,
+            "dt_ms": v["dt_ms"],
             "record_interval_ms": 0.1,
         }))
     }
@@ -1095,6 +1166,9 @@ impl App {
         let Some(axes) = b["axes"].as_object() else {
             return bad("Choose parameters to sweep");
         };
+        if !spec["field_v_m"].is_null() && axes.contains_key("amplitude") {
+            return bad("Current sweeps require current injection");
+        }
         if axes.contains_key("threads") {
             return bad("Compute threads are fixed across sweep variants");
         }

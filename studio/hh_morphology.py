@@ -73,7 +73,7 @@ def annotate(output, overrides):
         if not item.startswith(("One published L4", "The same published", "Temperature is the published"))
     ]
     summary["assumptions"].append(
-        "The same classical H–H channel densities are applied to all sections at 6.3 °C."
+        f"The same classical H–H channel densities are applied to all sections at {parameters['temperature_c']:g} °C."
     )
     path.write_text(json.dumps(summary, indent=2) + "\n")
 

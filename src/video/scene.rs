@@ -35,7 +35,7 @@ struct Edge {
     b: [f32; 2],
     index: usize,
 }
-fn project([x, y, z]: [f32; 3]) -> [f32; 2] {
+pub fn project([x, y, z]: [f32; 3]) -> [f32; 2] {
     let (sin, cos) = 0.27f32.sin_cos();
     [cos * x + sin * z, y]
 }

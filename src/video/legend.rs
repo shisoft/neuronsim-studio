@@ -165,3 +165,88 @@ impl Legend {
         }
     }
 }
+
+/// The field replaces the stimulus-cell key in the lower legend.
+pub struct FieldIndicator {
+    active: Vec<(usize, Rgb)>,
+    inactive: Vec<(usize, Rgb)>,
+}
+
+impl FieldIndicator {
+    pub fn new(vector: [f32; 3]) -> Result<Self> {
+        let font = load_font()?;
+        let strength = vector[0].hypot(vector[1]).hypot(vector[2]);
+        anyhow::ensure!(strength.is_finite() && strength > 0., "Invalid field");
+        let [x, y] = project(vector);
+        let depth = 0.27f32.cos() * vector[2] - 0.27f32.sin() * vector[0];
+        let build = |on: bool| {
+            let color = if on { [255, 207, 99] } else { [146, 164, 184] };
+            let mut pixels = vec![[19; 3]; FRAME_WIDTH * FRAME_HEIGHT];
+            let center = [794, 860];
+            let mut line = |a: [f32; 2], b: [f32; 2]| {
+                for step in 0..=40 {
+                    let t = step as f32 / 40.;
+                    let pos = std::array::from_fn(|i| {
+                        center[i] + (a[i] + (b[i] - a[i]) * t).round() as i32
+                    });
+                    marker(&mut pixels, pos, 1, false, color);
+                }
+            };
+            if depth.abs() > strength * 0.995 {
+                marker(&mut pixels, center, 11, false, color);
+                marker(&mut pixels, center, 9, false, [19; 3]);
+                if depth > 0. {
+                    for sign in [-1, 1] {
+                        for i in -4..=4 {
+                            marker(
+                                &mut pixels,
+                                [center[0] + i, center[1] + sign * i],
+                                1,
+                                false,
+                                color,
+                            );
+                        }
+                    }
+                } else {
+                    marker(&mut pixels, center, 3, false, color);
+                }
+            } else {
+                let length = x.hypot(y);
+                let (u, v) = (x / length, y / length);
+                let tip = [15. * u, 15. * v];
+                line([-tip[0], -tip[1]], tip);
+                for side in [-6., 6.] {
+                    line(tip, [7. * u - side * v, 7. * v + side * u]);
+                }
+            }
+            let status = if on { "On" } else { "Off" };
+            label(
+                &mut pixels,
+                &font,
+                &format!("E {status} · {strength:.3} V/m"),
+                820.,
+                866.,
+                false,
+                color,
+            );
+            pixels
+                .into_iter()
+                .enumerate()
+                .filter(|(_, c)| *c != [19; 3])
+                .collect()
+        };
+        Ok(Self {
+            active: build(true),
+            inactive: build(false),
+        })
+    }
+
+    pub fn draw(&self, pixels: &mut [Rgb], on: bool) {
+        for row in 842..880 {
+            pixels[row * FRAME_WIDTH + 770..row * FRAME_WIDTH + 1080].fill([19; 3]);
+        }
+        for &(i, color) in if on { &self.active } else { &self.inactive } {
+            pixels[i] = color;
+        }
+    }
+}

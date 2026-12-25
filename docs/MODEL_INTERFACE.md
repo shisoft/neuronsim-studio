@@ -2,6 +2,12 @@
 
 The [HTML model interface guide](MODEL_INTERFACE.html) documents the implemented Python worker contract and adapter registration.
 
+## Experiment controls
+
+Built-in multicompartment runtimes expose **Compartment grid** and **Simulation temperature (°C)**. Keep the model defaults unless reproducing a reference or testing sensitivity. **Full d_lambda (100 Hz)** uses the cable properties of each section and the unreduced `d_lambda = 0.01` grid. It replaces, rather than combines with, **Target compartments per cell**. The solver records the effective temperature and, for a full grid, the realized counts per section. This is a global NEURON temperature; it does not override temperatures that a mechanism defines independently.
+
+The single-compartment Hodgkin–Huxley runtime exposes temperature only. LIF and imported model packages do not get generic settings their runtimes do not implement.
+
 ## Import a model from ZIP or Git
 
 On an import-enabled host, open **Catalog → Models → Import model**. Supply a ZIP (up to 8 MiB) or a public HTTPS GitHub repository and optional branch or tag. The package root must contain `studio-runtime.json`:

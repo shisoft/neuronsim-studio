@@ -437,6 +437,131 @@ function drawProbeSignals(ctx, project, w, h) {
   ctx.restore();
 }
 
+function drawFieldVector(ctx, camera, field, x, y, radius, color) {
+  const project = projectSomas(
+    { center: [0, 0, 0], span: 0.84 }, radius, radius,
+    { yaw: camera.yaw, pitch: camera.pitch, zoom: 1, panX: -radius / 2, panY: -radius * 0.52 },
+  );
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.font = "bold 11px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineWidth = 1;
+  for (const [i, axis] of ["X", "Y", "Z"].entries()) {
+    const unit = [0, 0, 0];
+    unit[i] = 1;
+    const [ax, ay] = project(unit);
+    ctx.strokeStyle = "#53677f";
+    ctx.beginPath();
+    ctx.moveTo(-ax, -ay);
+    ctx.lineTo(ax, ay);
+    ctx.stroke();
+    if (Math.hypot(ax, ay) > 15) {
+      ctx.fillStyle = "#b9cce0";
+      ctx.fillText("+" + axis, 1.22 * ax, 1.22 * ay);
+    }
+  }
+  const strength = Math.hypot(...field);
+  if (strength > 0 && Number.isFinite(strength)) {
+    const direction = field.map(v => v / strength);
+    const [dx, dy] = project(direction);
+    const depth = Math.cos(camera.pitch) * (Math.sin(camera.yaw) * direction[0] + Math.cos(camera.yaw) * direction[2])
+      + Math.sin(camera.pitch) * direction[1];
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    if (Math.abs(depth) > 0.995) {
+      ctx.arc(0, 0, 9, 0, 2 * Math.PI);
+      ctx.stroke();
+      ctx.beginPath();
+      if (depth > 0) {
+        ctx.moveTo(-4, -4); ctx.lineTo(4, 4);
+        ctx.moveTo(4, -4); ctx.lineTo(-4, 4);
+        ctx.stroke();
+      } else {
+        ctx.arc(0, 0, 3, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+    } else {
+      ctx.rotate(Math.atan2(dy, dx));
+      const length = Math.hypot(dx, dy);
+      ctx.moveTo(0, 0);
+      ctx.lineTo(length, 0);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(length, 0);
+      ctx.lineTo(length - 9, -5);
+      ctx.lineTo(length - 9, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, 0, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function connectFieldPreview(field) {
+  const canvas = $("#field-direction");
+  const output = $("#field-strength");
+  const camera = { yaw: -0.55, pitch: 0.4, zoom: 1, panX: 0, panY: 0 };
+  function draw() {
+    const surface = canvasSize(canvas);
+    if (!surface) return;
+    const { ctx, w, h } = surface;
+    drawFieldVector(ctx, camera, field, w / 2, h / 2, Math.min(w, h) * 0.38, "#ffcf63");
+    const strength = Math.hypot(...field);
+    output.textContent = !Number.isFinite(strength) ? "Enter all three components"
+      : strength === 0 ? "Enter a nonzero field" : `|E| = ${Number(strength.toPrecision(4))} V/m`;
+  }
+  const resize = new ResizeObserver(() => {
+    if (canvas.isConnected) draw();
+    else resize.disconnect();
+  });
+  resize.observe(canvas);
+  canvas.onpointerdown = (event) => canvas.setPointerCapture(event.pointerId);
+  canvas.onpointermove = (event) => {
+    if (!canvas.hasPointerCapture(event.pointerId)) return;
+    camera.yaw += event.movementX * 0.012;
+    camera.pitch += event.movementY * 0.012;
+    draw();
+  };
+  canvas.onkeydown = (event) => {
+    const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    camera.yaw += delta[0] * 0.1;
+    camera.pitch += delta[1] * 0.1;
+    draw();
+  };
+  draw();
+  return draw;
+}
+
+function drawField(ctx, field, window, time, top, width, height) {
+  const active = time >= window.start && time < window.end;
+  const color = active ? "#ffcf63" : "#92a4b8";
+  const size = Math.min(146, width - 24, height - top - 12);
+  if (size < 82) return;
+  const radius = (size - 28) * 0.37;
+  ctx.save();
+  ctx.translate(12, top);
+  ctx.fillStyle = "#101a28e6";
+  ctx.beginPath();
+  ctx.roundRect(0, 0, size, size, 9);
+  ctx.fill();
+  drawFieldVector(ctx, state, field, size / 2, (size - 24) / 2, radius, color);
+  ctx.fillStyle = color;
+  ctx.textAlign = "center";
+  ctx.font = "bold 12px sans-serif";
+  const strength = Number(Math.hypot(...field).toPrecision(3));
+  ctx.fillText(`E ${active ? "On" : "Off"} · ${strength} V/m`, size / 2, size - 10, size - 10);
+  ctx.restore();
+}
+
 function drawMorph() {
   if (!viewCanvas?.isConnected || !transform) return;
   const size = canvasSize(viewCanvas);
@@ -569,6 +694,8 @@ function drawMorph() {
   ctx.lineTo(x + unit * scale, y - 5);
   ctx.stroke();
   ctx.fillText(`${Number(unit.toPrecision(2))} µm`, x, y - 9);
+  const field = viewCanvas.field;
+  if (field) drawField(ctx, field.vector, field.window, state.time, y + 8, w, h);
 }
 function clearSomaPick() {
   if (pendingSoma) clearTimeout(pendingSoma.timer);
@@ -786,7 +913,9 @@ function viz(replay = false, primary = "", inspector = "", playback = "", videoU
       ${videoUrl ? `<div class="replay-media" ${presentation === "map" ? "hidden" : ""}>
         <video id="propagation-player" src="${esc(videoUrl)}" playsinline muted preload="metadata" aria-label="Propagation video"></video>
         <p id="replay-video-status" class="notice replay-video-status" role="status" hidden></p>
-      </div>` : ""}
+      </div>
+      <div class="replay-divider" role="separator" tabindex="0" aria-label="Propagation video size"
+        aria-controls="propagation-player" title="Drag to resize video. Double-click to reset." hidden></div>` : ""}
       <div class="map-toolbar">
         <h2 id="map-title" class="viz-badge" ${videoUrl ? "hidden" : ""}>${videoUrl ? "Replay view" : style}</h2>
         <div class="row">
@@ -1761,32 +1890,52 @@ async function experiment(token) {
         dataset: example.experiment.dataset, run: example.run, cell: example.experiment.stimulate[0],
       }) + "#replay"
     : "";
+  if (location.hash === "#experiment" && deepLink.get("stimulus") === "field") {
+    const chosen = inventory.find(m => m.runtime === deepLink.get("runtime") && m.extracellular_field);
+    if (chosen && !l23) {
+      spec.model = chosen.id;
+      spec.field_v_m = [0, 0, 1];
+    }
+    deepLink.delete("stimulus");
+  }
   if (!inventory.some((model) => model.id === spec.model))
     spec.model = inventory[0].id;
   const model = inventory.find((entry) => entry.id === spec.model);
+  const cableSettings = Boolean(model.cable_settings);
+  const temperatureSupported = Boolean(model.simulation_temperature);
+  const fullGrid = cableSettings && spec.compartment_grid === "full_d_lambda";
+  const targetSupported = model.target_compartments && !fullGrid;
+  const timesteps = l23 ? [] : model.timesteps_ms ?? [];
+  if (!timesteps.includes(spec.dt_ms)) spec.dt_ms = 0.025;
   const branchProbes = !l23 && model.branch_voltage;
   const videoSupported = !l23 && model.propagation_video;
-  const singleThread = model.runtime === "lif";
+  const fieldSupported = !l23 && model.extracellular_field;
+  const field = fieldSupported && spec.field_v_m;
+  const singleThread = model.runtime === "lif" || Boolean(field);
   const availableSweepFields = sweepFields.filter(([key]) => {
+    if (field && key === "amplitude") return false;
     if (key === "threads") return false; // Still display thread counts on historical sweeps.
-    if (key === "compartments_per_cell") return model.target_compartments;
+    if (key === "compartments_per_cell") return targetSupported;
     if (key === "onset" || key === "pulse") return !l23;
     return true;
   });
   const requestSpec = () => ({
     ...spec,
+    field_v_m: field || null,
+    stimulate: field ? [] : spec.stimulate,
+    amplitude: field ? 0 : spec.amplitude,
     branches: branchProbes ? spec.branches : [],
     propagation_video: videoSupported && Boolean(spec.propagation_video),
     threads: singleThread ? 1 : spec.threads,
-    compartments_per_cell: !model.target_compartments
-      ? null
-      : spec.compartments_per_cell,
+    compartments_per_cell: targetSupported ? spec.compartments_per_cell : null,
+    compartment_grid: fullGrid ? "full_d_lambda" : null,
+    simulation_temperature_c: temperatureSupported ? spec.simulation_temperature_c : null,
   });
   const picker = experimentCellPicker(spec, l23, branchProbes);
   const sweep = (state.sweepDrafts[state.dataset] ||= { active: {} });
   const sweepLimit = state.catalog.sweep_limit;
   const sweeping = () => availableSweepFields.some(([key]) => sweep.active[key]);
-  function parameter(key, label, value, min, max, step, { optional = false, readonly = false, note = "" } = {}) {
+  function parameter(key, label, value, min, max, step, { optional = false, disabled = false, note = "", descriptionId = "" } = {}) {
     const axis = availableSweepFields.find(([field]) => field === key);
     const active = Boolean(axis && sweep.active[key]);
     const compartments = key === "compartments_per_cell";
@@ -1794,8 +1943,9 @@ async function experiment(token) {
       <div class="parameter-heading"><label for="${active ? "sweep-" : "f-"}${key}">${label}</label>
       ${axis ? button("Sweep", `type="button" id="toggle-sweep-${key}" aria-label="Sweep ${esc(axis[1].toLowerCase())}" aria-pressed="${active}"`, "small parameter-sweep") : ""}</div>
       <div id="single-${key}" ${active ? "hidden" : ""}>
-        <input id="f-${key}" type="number" ${optional ? "" : "required"} ${readonly ? "readonly" : ""} ${active ? "disabled" : ""}
-          value="${esc(value)}" min="${min}" max="${max}" step="${step}" ${compartments ? 'placeholder="Model default" aria-describedby="compartment-note"' : ""}>${note}
+        <input id="f-${key}" type="number" ${optional ? "" : "required"} ${disabled || active ? "disabled" : ""}
+          value="${esc(value)}" min="${min}" max="${max}" step="${step}" ${compartments ? 'placeholder="Model default" aria-describedby="compartment-note"' : ""}
+          ${descriptionId ? `aria-describedby="${descriptionId}"` : ""}>${note}
       </div>
       ${axis ? `<div id="values-${key}" ${active ? "" : "hidden"}>
         <input id="sweep-${key}" type="text" maxlength="240" ${active ? "" : "disabled"}
@@ -1828,23 +1978,60 @@ async function experiment(token) {
         inventory.map((m) => [m.id, m.name]),
         spec.model,
       )}</select></label>
-      ${parameter("threads", "Compute threads", singleThread ? 1 : spec.threads, 1, state.catalog.max_threads, 1, { readonly: singleThread })}
+      ${fieldSupported ? `<div class="wide-field field-grid stimulation-mode" role="group" aria-label="Stimulation">
+        <button type="button" id="stim-current" class="btn ${field ? "" : "primary"}" aria-pressed="${!field}">Current injection</button>
+        <button type="button" id="stim-field" class="btn ${field ? "primary" : ""}" aria-pressed="${Boolean(field)}">Extracellular field</button>
+      </div>` : ""}
+      ${parameter("threads", "Compute threads", singleThread ? 1 : spec.threads, 1, state.catalog.max_threads, 1, {
+        disabled: singleThread,
+        descriptionId: field ? "field-thread-limit" : "",
+        note: field ? '<small id="field-thread-limit" class="notice">NEURON’s extracellular mechanism requires one thread per simulation.</small>' : "",
+      })}
+      ${timesteps.length ? `<label>Integration timestep (ms)<select id="f-dt_ms">${options(
+        timesteps.map(dt => [dt, dt === 0.025 ? "0.025 (default)" : String(dt)]), spec.dt_ms,
+      )}</select></label>` : ""}
       ${parameter("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
-      ${parameter("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
-      ${l23 ? "" : parameter("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, 0.025) + parameter("pulse", "Pulse width (ms)", spec.pulse, 0.025, 1000, 0.025)}
+      ${field ? "" : parameter("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
+      ${l23 ? "" : parameter("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, spec.dt_ms) + parameter("pulse", "Pulse width (ms)", spec.pulse, spec.dt_ms, 1000, spec.dt_ms)}
       ${parameter("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
+      ${cableSettings ? `<label>Compartment grid<select id="f-compartment-grid">${options(
+        [["model_default", "Model default"], ["full_d_lambda", "Full d_lambda (100 Hz)"]],
+        fullGrid ? "full_d_lambda" : "model_default",
+      )}</select><small class="notice">Full d_lambda uses each section’s cable properties instead of a target count.</small></label>` : ""}
+      ${temperatureSupported ? parameter("simulation_temperature_c", "Simulation temperature (°C)", spec.simulation_temperature_c, 0, 50, 0.1, {
+        optional: true, note: '<small class="notice">Leave blank to use the model default.</small>',
+      }) : ""}
       ${
-        !model.target_compartments
+        !targetSupported
           ? ""
           : parameter("compartments_per_cell", "Target compartments per cell", spec.compartments_per_cell, 1, 2147483647, 1, {
               optional: true, note: '<small id="compartment-note" class="notice">Native counts vary by cell.</small>',
             })
       }
       <small id="sweep-hint" class="notice wide-field" ${sweeping() ? "" : "hidden"}>Enter comma-separated values for each swept parameter. Up to ${sweepLimit} combinations.</small>
-      <div class="notice">0.025 ms timestep · 0.1 ms recordings${l23 ? " · 1 ms pulse at onset" : ""}${model.point_model ? " · Single compartment per cell" : ""}</div>
+      <div class="notice">${timesteps.length ? `Record every ${Math.round(0.1 / spec.dt_ms)} steps (0.1 ms). Smaller steps increase compute time.` : l23 ? "0.025 ms timestep · 0.1 ms recordings" : "Timestep controlled by runtime."}${l23 ? " · 1 ms pulse at onset" : ""}${model.point_model ? " · Single compartment per cell" : ""}</div>
     </div>`,
     )}
-    ${panel("Stimulus neurons", picker.stimulusMarkup, button("Pick on soma map", 'type="button" id="open-stimulus-map" aria-haspopup="dialog"', "small"))}
+    ${panel(
+      field ? "Extracellular field" : "Stimulus neurons",
+      `<div class="panel-body stimulation">
+        ${field ? `<div class="field-editor">
+          <div class="field-components">
+            ${["X", "Y", "Z"].map((axis, i) => `<label>${axis} (V/m)
+              <input type="number" id="field-${i}" min="-1000" max="1000" step="any" required value="${esc(field[i])}">
+            </label>`).join("")}
+          </div>
+          <div class="field-preview">
+            <canvas id="field-direction" tabindex="0" aria-label="Electric field direction in dataset coordinates" aria-describedby="field-help"></canvas>
+            <output id="field-strength" for="field-0 field-1 field-2"></output>
+            <small id="field-help">Drag or use arrow keys to rotate</small>
+          </div>
+        </div>
+        <p class="notice">Uniform field across all simulated cells.</p>` : ""}
+        <div ${field ? "hidden" : ""}>${picker.stimulusMarkup}</div>
+      </div>`,
+      button("Pick on soma map", `type="button" id="open-stimulus-map" aria-haspopup="dialog" ${field ? "hidden" : ""}`, "small"),
+    )}
     ${panel(
       "Cell selection",
       picker.markup,
@@ -1890,10 +2077,11 @@ async function experiment(token) {
   const fields = [
     "name",
     "duration",
-    "amplitude",
+    ...(field ? [] : ["amplitude"]),
     "weight",
     "threads",
-    ...(model.target_compartments ? ["compartments_per_cell"] : []),
+    ...(targetSupported ? ["compartments_per_cell"] : []),
+    ...(temperatureSupported ? ["simulation_temperature_c"] : []),
     ...(l23 ? [] : ["onset", "pulse"]),
   ];
   const selectedIds = $("#review-cells");
@@ -1925,7 +2113,7 @@ async function experiment(token) {
     if (!selectedIds.open) return;
     $("#review-ids").innerHTML = [
       ["simulate", "Simulated cells"],
-      ["stimulate", "Stimulus targets"],
+      ...(field ? [] : [["stimulate", "Stimulus targets"]]),
       ...(branchProbes ? [["branches", "Cell skeleton recordings"]] : []),
     ]
       .map(
@@ -2009,7 +2197,7 @@ async function experiment(token) {
     $("#form-error").hidden = true;
     $("#preview").innerHTML =
       `<div class="stats"><div><strong>${fmt(spec.simulate.length)}</strong><span>Simulate</span></div>
-      <div><strong>${fmt(spec.stimulate.length)}</strong><span>Stimulate</span></div>${branchProbes ? `<div><strong>${fmt(spec.branches.length)}</strong><span>Cell skeleton recordings</span></div>` : ""}</div>`;
+      <div><strong>${fmt(field ? spec.simulate.length : spec.stimulate.length)}</strong><span>Stimulate</span></div>${branchProbes ? `<div><strong>${fmt(spec.branches.length)}</strong><span>Cell skeleton recordings</span></div>` : ""}</div>`;
     clearTimeout(estimateTimer);
     if (picker.needsApply()) {
       $("#cut").textContent = "Apply the filtered group before launching.";
@@ -2080,14 +2268,45 @@ async function experiment(token) {
         spec[field] =
           field === "name"
             ? e.target.value
-            : field === "compartments_per_cell" && !e.target.value
+            : ["compartments_per_cell", "simulation_temperature_c"].includes(field) && !e.target.value
               ? null
               : e.target.valueAsNumber;
         refresh();
       }),
   );
+  if (fieldSupported) {
+    $("#stim-current").onclick = () => {
+      spec.field_v_m = null;
+      render();
+    };
+    $("#stim-field").onclick = () => {
+      spec.field_v_m ??= [0, 0, 1];
+      render();
+    };
+  }
+  if (field) {
+    const draw = connectFieldPreview(field);
+    field.forEach((_, i) => {
+      $("#field-" + i).oninput = (event) => {
+        field[i] = event.target.valueAsNumber;
+        draw();
+        refresh();
+      };
+    });
+  }
+  if (timesteps.length) $("#f-dt_ms").onchange = (event) => {
+    spec.dt_ms = Number(event.target.value);
+    render();
+  };
+  if (cableSettings) $("#f-compartment-grid").onchange = (event) => {
+    spec.compartment_grid = event.target.value;
+    render();
+  };
   $("#f-model").onchange = (event) => {
     spec.model = event.target.value;
+    spec.field_v_m = null;
+    spec.compartment_grid = null;
+    spec.simulation_temperature_c = null;
     render();
   };
   if ($("#load-recipe"))
@@ -2106,9 +2325,12 @@ async function experiment(token) {
       if (token !== epoch) return;
       spec.model = reference.model;
       spec.compartments_per_cell = null;
+      spec.compartment_grid = null;
+      spec.simulation_temperature_c = null;
       spec.weight =
         summary.conductance_us ?? summary.synapse_parameters?.weight_us ?? 0.01;
       spec.simulate = info.ids;
+      spec.field_v_m = null;
       spec.stimulate = info.stimulus.cells || [info.stimulus.cell_id];
       spec.branches = info.branches;
       spec.duration = info.duration;
@@ -2912,12 +3134,61 @@ function playbackControls(duration, stimulus) {
       "1",
     )}</select></div>`;
 }
+function hookReplayDivider(stage, canvas) {
+  const divider = stage.querySelector(".replay-divider");
+  const stacked = matchMedia("(max-width: 820px)");
+  const minimum = 25, maximum = 70;
+  const defaultShare = () => stacked.matches ? 51 : 58;
+  const get = () => state.replayVideoShare ?? defaultShare();
+  const render = () => {
+    stage.style.setProperty("--replay-video-share", `${get()}%`);
+    divider.setAttribute("aria-orientation", stacked.matches ? "horizontal" : "vertical");
+    divider.setAttribute("aria-valuenow", String(get()));
+    divider.setAttribute("aria-valuetext", `${get()}% video`);
+  };
+  const set = (value) => {
+    state.replayVideoShare = Math.round(clamp(value, minimum, maximum));
+    render();
+  };
+  divider.setAttribute("aria-valuemin", String(minimum));
+  divider.setAttribute("aria-valuemax", String(maximum));
+  stacked.addEventListener("change", render);
+  canvas.addEventListener("studio-dispose", () => stacked.removeEventListener("change", render), { once: true });
+  divider.onpointerdown = (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    divider.focus({ preventScroll: true });
+    divider.setPointerCapture(event.pointerId);
+  };
+  divider.onpointermove = (event) => {
+    if (!divider.hasPointerCapture(event.pointerId)) return;
+    const bounds = divider.parentElement.getBoundingClientRect();
+    const fraction = stacked.matches
+      ? (bounds.bottom - event.clientY) / bounds.height
+      : (bounds.right - event.clientX) / bounds.width;
+    set(fraction * 100);
+  };
+  divider.ondblclick = () => {
+    state.replayVideoShare = undefined;
+    render();
+  };
+  divider.onkeydown = (event) => {
+    if (event.key === "Home") set(minimum);
+    else if (event.key === "End") set(maximum);
+    else if (event.key === (stacked.matches ? "ArrowUp" : "ArrowLeft")) set(get() + 5);
+    else if (event.key === (stacked.matches ? "ArrowDown" : "ArrowRight")) set(get() - 5);
+    else return;
+    event.preventDefault();
+  };
+  render();
+  return divider;
+}
 function connectVideoPlayback(player, video, cells, dt, token, get, display) {
   const times = video.frame_times_ms;
   const last = times.length - 1;
   const stage = player.closest(".map-stage");
   const media = player.parentElement;
   const canvas = $("#morph");
+  const divider = hookReplayDivider(stage, canvas);
   const play = $("#play");
   const scrub = $("#scrub");
   const speed = $("#speed");
@@ -2942,6 +3213,7 @@ function connectVideoPlayback(player, video, cells, dt, token, get, display) {
   function show(mode) {
     state.replayPresentation = mode;
     stage.dataset.replayView = mode;
+    divider.hidden = mode !== "split";
     media.hidden = mode === "map";
     canvas.hidden = mode === "video";
     for (const button of stage.querySelectorAll("[data-replay-presentation]")) {
@@ -3206,8 +3478,9 @@ function replaySetup(run, info, summary, datasetName) {
     ...(run?.source_revision ? [["Pinned source", run.source_revision]] : []),
     ["Model runtime", recordedModel.runtime ?? run?.model_runtime],
     ["Simulation duration", number(summary?.duration_ms ?? info.duration, "ms")],
-    ["Stimulus neuron IDs", list(target)],
-    ["Current", number(stimulus.amplitude_na ?? spec.amplitude, "nA")],
+    ["Field XYZ", stimulus.field_v_m ? stimulus.field_v_m.join(", ") + " V/m · all cells" : ""],
+    ["Stimulus neuron IDs", stimulus.field_v_m ? "" : list(target)],
+    ["Current", stimulus.field_v_m ? "" : number(stimulus.amplitude_na ?? spec.amplitude, "nA")],
     ["Stimulus onset", number(stimulus.onset_ms ?? stimulus.delay_ms ?? spec.onset, "ms")],
     ["Pulse width", number(stimulus.duration_ms ?? spec.pulse, "ms")],
     ["Synaptic conductance", number(conductance, "µS")],
@@ -3218,6 +3491,8 @@ function replaySetup(run, info, summary, datasetName) {
     ["Simulated cells", count(summary?.neurons ?? spec.simulate?.length)],
     ["Recorded cells", count(info.ids.length)],
     ["Synaptic contacts", count(summary?.anatomical_contact_count ?? summary?.simulated_contacts ?? run?.topology?.retained)],
+    ["Compartment grid", spec.compartment_grid === "full_d_lambda" ? "Full d_lambda (100 Hz)" : null],
+    ["Simulation temperature (°C)", summary?.temperature_c ?? spec.simulation_temperature_c],
     ["Target compartments per cell", count(summary?.compartment_counts?.target_per_cell ?? spec.compartments_per_cell)],
     ["Actual compartments", count(summary?.compartment_counts?.total ?? summary?.segments ?? run?.compartment_counts?.total)],
     ["Discretization", summary?.discretization],
@@ -3380,6 +3655,10 @@ async function replay(token) {
   hookViz();
   connectCellPanel();
   hookSelects();
+  if (info.stimulus?.field_v_m && stimulus) {
+    viewCanvas.field = { vector: info.stimulus.field_v_m, window: stimulus };
+    drawMorph();
+  }
   const redrawCharts = connectTimeZoom(id, info, (range) => {
     paintRaster(info, state.time, range, stimulus);
     paintTrace($("#trace"), [trace], info.duration, state.time, range, stimulus);
@@ -3440,7 +3719,7 @@ async function compare(token) {
     <div class="stats"><div><strong>${fmt(x.ids.length)}</strong><span>Recorded cells</span></div>
     <div><strong>${fmt(Object.values(x.counts).reduce((sum, n) => sum + n, 0))}</strong><span>Soma spikes</span></div>
     <div><strong>${x.duration}</strong><span>Duration · ms</span></div></div>
-    <p class="notice">${x.stimulus.amplitude_na ?? "—"} nA · ${x.stimulus.duration_ms ?? "—"} ms pulse · ${(x.stimulus.cells || [x.stimulus.cell_id]).length} targets</p>
+    <p class="notice">${x.stimulus.field_v_m ? x.stimulus.field_v_m.join(", ") + " V/m" : (x.stimulus.amplitude_na ?? "—") + " nA"} · ${x.stimulus.duration_ms ?? "—"} ms pulse · ${(x.stimulus.cells || [x.stimulus.cell_id]).length} targets</p>
     <a class="btn small" href="${resultUrl(id, "summary.json")}" download>Run settings</a></div>`,
       ),
     )

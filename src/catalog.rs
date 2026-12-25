@@ -285,6 +285,16 @@ impl App {
     pub fn engine(&self) -> PathBuf {
         PathBuf::from(s(&self.config["engine"]))
     }
+    pub fn timestep_options(&self, key: &str) -> &'static [f64] {
+        match s(&self.runtime(key)["entrypoint"]) {
+            MORPH_ENTRY | POINT_ENTRY => &[0.025, 0.0125, 0.00625],
+            _ => &[],
+        }
+    }
+    pub fn supports_field(&self, key: &str) -> bool {
+        matches!(key, "published" | "downloaded" | "hh-multicompartment")
+            && self.runtime(key)["entrypoint"] == MORPH_ENTRY
+    }
     pub fn model_supports(&self, key: &str, feature: &str) -> bool {
         let runtime = self.runtime(key);
         if runtime["entrypoint"] != MORPH_ENTRY && runtime["entrypoint"] != POINT_ENTRY {
@@ -460,10 +470,13 @@ impl App {
                 let k = s(&v["runtime"]);
                 overlay(
                     v.clone(),
-                    &json!({"available":self.available(k),"point_model":point(k),
+                    &json!({"available":self.available(k),"point_model":point(k),"timesteps_ms":self.timestep_options(k),
+                        "extracellular_field": self.supports_field(k),
                         "branch_voltage": self.model_supports(k,"branch_voltage"),
                         "propagation_video": self.model_supports(k,"propagation_video"),
-                        "target_compartments": self.model_supports(k,"target_compartments")}),
+                        "target_compartments": self.model_supports(k,"target_compartments"),
+                        "cable_settings": self.runtime(k)["entrypoint"] == MORPH_ENTRY,
+                        "simulation_temperature": self.runtime(k)["entrypoint"] == MORPH_ENTRY || k == "hh"}),
                 )
             })
             .collect::<Vec<_>>();

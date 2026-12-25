@@ -28,8 +28,6 @@ POINT_MODELS = {
         "parameters": LIF_DEFAULTS,
     },
 }
-DT = 0.025
-STRIDE = 4
 RISE_MS = 0.5
 DECAY_MS = 3.0
 DELAY_MS = 1.0
@@ -45,7 +43,7 @@ def receptor(h, sections, receptors, post, polarity):
     return receptors[key]
 
 
-def run_hh(ids, pairs, inhibitory, spec, parameters, threads, recorder):
+def run_hh(ids, pairs, inhibitory, spec, parameters, threads, recorder, dt, stride):
     from neuron import h
     from neuronsim.network import partition_cells
     from neuronsim.simulation import configure_solver
@@ -85,7 +83,7 @@ def run_hh(ids, pairs, inhibitory, spec, parameters, threads, recorder):
 
     partition = partition_cells(h, pc, SimpleNamespace(by_root=cells), threads)
     configure_solver(h, pc)
-    h.dt, h.steps_per_ms, h.celsius = DT, 1 / DT, parameters["temperature_c"]
+    h.dt, h.steps_per_ms, h.celsius = dt, 1 / dt, parameters["temperature_c"]
     stimuli = [h.IClamp(cells[root].soma[0](0.5)) for root in spec["stimulate"]]
     for clamp in stimuli:
         clamp.delay, clamp.dur, clamp.amp = spec["onset"], spec["pulse"], spec["amplitude"]
@@ -99,10 +97,10 @@ def run_hh(ids, pairs, inhibitory, spec, parameters, threads, recorder):
         stop = min(stop + 10, spec["duration"])
         pc.psolve(stop)
         print(f"long_protocol: {stop:g}/{spec['duration']:g} ms; solve {time.perf_counter() - started:.2f} s", flush=True)
-    return recording.read(DT, STRIDE)
+    return recording.read(dt, stride)
 
 
-def run_lif(ids, pairs, inhibitory, spec, parameters):
+def run_lif(ids, pairs, inhibitory, spec, parameters, dt, stride):
     from neuron import h
 
     h.load_file("stdrun.hoc")
@@ -110,7 +108,7 @@ def run_lif(ids, pairs, inhibitory, spec, parameters):
     pc.nthread(1)
     h.CVode().active(0)
     h.secondorder = 0
-    h.dt, h.steps_per_ms = DT, 1 / DT
+    h.dt, h.steps_per_ms = dt, 1 / dt
     size = len(ids)
     sections = [h.Section(name=f"lif_{index}") for index in range(size)]
     stimuli = []
@@ -143,14 +141,14 @@ def run_lif(ids, pairs, inhibitory, spec, parameters):
         pointers.pset(index, section(0.5)._ref_v)
     voltage = buffer.as_numpy()
     pointers.gather(buffer)
-    steps = round(spec["duration"] / DT)
-    samples = steps // STRIDE + 1
-    times = np.arange(samples) * DT * STRIDE
+    steps = round(spec["duration"] / dt)
+    samples = steps // stride + 1
+    times = np.arange(samples) * dt * stride
     recordings = np.empty((size, samples))
     recordings[:, 0] = voltage
     spike_times, spike_roots = [], []
     refractory_until = np.zeros(size, dtype=int)
-    refractory_steps = round(parameters["refractory_ms"] / DT)
+    refractory_steps = round(parameters["refractory_ms"] / dt)
     print("Studio stage: integrating", flush=True)
     started = time.perf_counter()
     for step in range(1, steps + 1):
@@ -160,7 +158,7 @@ def run_lif(ids, pairs, inhibitory, spec, parameters):
         fired = ~held & (voltage >= parameters["threshold_mv"])
         for index in np.flatnonzero(fired):
             spike_roots.append(ids[index])
-            spike_times.append(step * DT)
+            spike_times.append(step * dt)
             for connection in outgoing[index]:
                 connection.event(h.t + DELAY_MS)
         refractory_until[fired] = step + refractory_steps
@@ -170,10 +168,10 @@ def run_lif(ids, pairs, inhibitory, spec, parameters):
         if reset.any():
             voltage[reset] = parameters["reset_mv"]
             pointers.scatter(buffer)
-        if step % STRIDE == 0:
-            recordings[:, step // STRIDE] = voltage
-        if step % round(10 / DT) == 0 or step == steps:
-            print(f"long_protocol: {step * DT:g}/{spec['duration']:g} ms; solve {time.perf_counter() - started:.2f} s", flush=True)
+        if step % stride == 0:
+            recordings[:, step // stride] = voltage
+        if step % round(10 / dt) == 0 or step == steps:
+            print(f"long_protocol: {step * dt:g}/{spec['duration']:g} ms; solve {time.perf_counter() - started:.2f} s", flush=True)
     return times, recordings, np.asarray(spike_times), np.asarray(spike_roots, dtype=str)
 
 
@@ -182,28 +180,32 @@ def simulate(run):
 
     spec, runtime = run.experiment, run.runtime
     threads, overrides, worker_io = run.threads, run.overrides, run.io
+    dt = run.manifest.get("dt_ms", 0.025)
+    stride = round(run.manifest.get("record_interval_ms", 0.1) / dt)
     ids = sorted(spec["simulate"])
     pairs, inhibitory = worker_io.native.load_wiring(run.prepared_dataset / "wiring.json")
     model = POINT_MODELS[runtime]
     parameters = {**model["parameters"], **overrides}
     if runtime == "hh":
+        if spec.get("simulation_temperature_c") is not None:
+            parameters["temperature_c"] = spec["simulation_temperature_c"]
         parameters["gl_s_cm2"] *= parameters.pop("passive_leak_scale", 1)
     print("Studio stage: building", flush=True)
     print(f"Building {len(ids)} cells · {model['solver']}", flush=True)
     if runtime == "hh":
         threads = min(threads, len(ids))
-        result = run_hh(ids, pairs, inhibitory, spec, parameters, threads, worker_io.recording_types()[0])
+        result = run_hh(ids, pairs, inhibitory, spec, parameters, threads, worker_io.recording_types()[0], dt, stride)
     else:
         threads = 1
-        result = run_lif(ids, pairs, inhibitory, spec, parameters)
+        result = run_lif(ids, pairs, inhibitory, spec, parameters, dt, stride)
     print("Studio stage: saving", flush=True)
     times, voltage, spike_times, spike_roots = result
-    if len(times) != round(spec["duration"] / (DT * STRIDE)) + 1:
+    if len(times) != round(spec["duration"] / (dt * stride)) + 1:
         raise RuntimeError("Invalid point model recording")
     run.save_population(ids, times, voltage, spike_times, spike_roots)
     summary = {
         "neurons": len(ids), "segments": len(ids), "threads": threads,
-        "duration_ms": spec["duration"], "dt_ms": DT, "record_interval_ms": DT * STRIDE,
+        "duration_ms": spec["duration"], "dt_ms": dt, "record_interval_ms": dt * stride,
         "solver": model["solver"], "solver_version": neuron.__version__, "point_model_parameters": parameters,
         "anatomical_contact_count": sum(pairs.values()), "directed_pairs": len(pairs),
         "conductance_us": spec["weight"], "recorded_neuronal_spikes": len(spike_times),
