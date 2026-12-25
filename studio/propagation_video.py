@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 
@@ -30,6 +31,9 @@ class VoltageCapture:
         self.work, self.count = work, count
         self.renderer, self.threads = renderer, threads
         self.captured = 0
+        self.duration_ms = protocol.duration_ms
+        self.solve_started = None
+        self.last_report = None
         self.samples = None
         self.soma_rows = {}
 
@@ -71,7 +75,16 @@ class VoltageCapture:
             if time_ms > stop + 1e-8:
                 break
             if time_ms > float(self.h.t) + 1e-8:
+                if self.solve_started is None:
+                    self.solve_started = self.last_report = time.monotonic()
+                    print("Studio stage: integrating", flush=True)
+                    print(f"Integrating first {time_ms:g} ms of {self.duration_ms:g} ms", flush=True)
                 self.pc.psolve(time_ms)
+                now = time.monotonic()
+                if self.captured == 1 or now - self.last_report >= 10:
+                    print(f"long_protocol: {time_ms:g}/{self.duration_ms:g} ms; "
+                          f"solve {now - self.solve_started:.2f} s", flush=True)
+                    self.last_report = now
             if abs(float(self.h.t) - time_ms) > 1e-7:
                 raise RuntimeError("Propagation voltage could not be sampled at the requested time")
             self.pointers.gather(self.buffer)

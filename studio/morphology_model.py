@@ -198,13 +198,16 @@ def simulate(run):
             # Record every exposed cell as stimulated, with zero injected current.
             simulation.select_stimulated_cells = lambda *args: sorted(roots)
 
-        def build_cells(*args, **kwargs):
+        def build_cells(h, pc, *args, **kwargs):
             print("Studio stage: building", flush=True)
             paths = [source / "reconstructions/swc" / f"{root}.swc" for root in sorted(roots)]
             with parallel_import(paths, threads):
-                cells = build(*args, **kwargs)
+                cells = build(h, pc, *args, **kwargs)
             if spec.get("field_v_m"):
-                from neuron import h
+                if int(pc.nhost()) == 1:
+                    # Large extracellular solves can spend more than 20 seconds in
+                    # one step. There is no other MPI rank to wait for here.
+                    pc.timeout(0)
                 field_vectors.extend(apply_field(h, cells, spec))
             return cells
 
