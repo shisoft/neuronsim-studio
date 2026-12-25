@@ -292,7 +292,7 @@ impl App {
         }
     }
     pub fn supports_field(&self, key: &str) -> bool {
-        matches!(key, "published" | "downloaded" | "hh-multicompartment")
+        matches!(key, "published" | "downloaded" | "marks-model" | "hh-multicompartment")
             && self.runtime(key)["entrypoint"] == MORPH_ENTRY
     }
     pub fn model_supports(&self, key: &str, feature: &str) -> bool {

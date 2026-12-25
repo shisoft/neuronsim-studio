@@ -96,11 +96,14 @@ def exercise(binary):
         settings = root / "config.json"
         launcher = root / "model/adapter.py"
         put(launcher, "def simulate(run): pass\n")
+        put(launcher.parent / "cell_no_field.py", "")
+        put(launcher.parent / "mechanisms/x86_64/libnrnmech.so", "")
         put(settings, {"engine": str(engine), "state": str(state), "data": {"minnie": str(data)},
             "runtime_image":"local/studio@sha256:"+"1"*64,
             "model_runtimes": {"example": {"entrypoint": str(launcher)},
                                "legacy-python": {"launcher": str(launcher), "interface": "python-v1"},
                                "legacy-profile": {"launcher": str(launcher)},
+                               "marks-model": {"launcher": str(launcher)},
                                "profile-example": {"entrypoint": "studio/morphology_model.py", "profile": str(launcher)}},
             "scheduler": "slurm", "max_threads": 32, "example": {"experiment":{"model":"hh","threads":2}}, "slurm_namespace": "contract-test",
             "reference_runs": {"ref": {"dataset": "minnie", "model": "hh", "path": str(folder)}}})
@@ -143,12 +146,14 @@ def exercise(binary):
             assert call("/api/estimate", spec)["outgoing_cut"] == 3
             call("/api/estimate", spec, headers={"Origin": "https://different.example"}, status=403)
             call("/api/estimate", {**spec, "threads": 2}, status=400)
+            call("/api/catalog/models", {"runtime": "marks-model", "name": "Mark", "revision": "1"}, status=201)
             catalog = call("/api/catalog")
             by_runtime = {m["runtime"]: m for m in catalog["models"]}
             assert by_runtime["published"]["cable_settings"] and by_runtime["published"]["simulation_temperature"]
             assert by_runtime["hh"]["simulation_temperature"] and not by_runtime["hh"]["cable_settings"]
             assert not by_runtime["lif"]["simulation_temperature"] and not by_runtime["lif"]["cable_settings"]
             cable = {**spec, "model": "hh-multicompartment", "compartment_grid": "full_d_lambda", "simulation_temperature_c": 6.3}
+            assert by_runtime["marks-model"]["extracellular_field"]
             assert by_runtime["published"]["extracellular_field"]
             assert by_runtime["hh-multicompartment"]["extracellular_field"]
             assert not by_runtime["lif"]["extracellular_field"] and not by_runtime["hh"]["extracellular_field"]
