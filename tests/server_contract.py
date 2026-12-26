@@ -159,7 +159,17 @@ def exercise(binary):
             assert not by_runtime["lif"]["extracellular_field"] and not by_runtime["hh"]["extracellular_field"]
             field = {**cable, "stimulate": [], "amplitude": 0, "field_v_m": [0, -2, 1]}
             assert "field" in call("/api/estimate", field)["job_name"]
-            for invalid in [{"threads": 2}, {"field_v_m": [0, 0, 0]}, {"field_v_m": [1, 2]},
+            assert call("/api/estimate", {**field, "threads": 16})["layout"]["total_cpus"] == 1
+            parallel = {**field, "simulate": CELLS, "execution": {"mode": "auto", "total_cpus": 16}}
+            expected = dict(mode="auto", nodes=1, ranks=2, threads_per_rank=1, total_cpus=2)
+            assert call("/api/estimate", parallel)["layout"] == expected
+            assert call("/api/sweeps/estimate", {"experiment": parallel, "axes": {"weight": [0.01, 0.02]}})["layout"] == expected
+            for request in [{"mode": "manual", "ranks": 1, "threads_per_rank": 2},
+                            {"mode": "manual", "ranks": 3, "threads_per_rank": 1},
+                            {"total_cpus": 33}, {"nodes": 2}]:
+                call("/api/estimate", {**parallel, "execution": request}, status=400)
+            call("/api/estimate", {**custom, "execution": {"mode": "auto"}}, status=400)
+            for invalid in [{"field_v_m": [0, 0, 0]}, {"field_v_m": [1, 2]},
                             {"amplitude": 1}, {"stimulate": CELLS[:1]}, {"model": "lif"}]:
                 call("/api/estimate", {**field, **invalid}, status=400)
             assert "6.3 °C" in call("/api/estimate", cable)["job_name"]

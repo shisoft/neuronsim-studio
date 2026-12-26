@@ -351,7 +351,8 @@ impl App {
             }
             v["field_v_m"] = field.clone();
         }
-        let max_threads = if runtime == "lif" || !field.is_null() {
+        let mpi = d.minnie && self.supports_mpi(runtime);
+        let max_threads = if runtime == "lif" || (!field.is_null() && !mpi) {
             1
         } else {
             self.max_threads()
@@ -423,6 +424,34 @@ impl App {
                 "weight": num(&b["weight"],0.,1.,"Synaptic conductance")?,
             }),
         );
+        if mpi {
+            let mut request = b.get("execution").cloned().unwrap_or_else(|| json!({}));
+            if request.is_object()
+                && request["mode"] != "manual"
+                && request.get("total_cpus").is_none()
+            {
+                request["total_cpus"] = json!(threads);
+            }
+            if request["total_cpus"]
+                .as_u64()
+                .is_some_and(|n| n > max_threads)
+            {
+                return bad("CPU budget exceeds the configured limit");
+            }
+            let plan = execution::resolve(&json!({
+                "experiment":v,"model_runtime":runtime,"dataset_kind":"minnie",
+                "model_entrypoint":"studio/morphology_model.py","execution":request
+            }))
+            .map_err(|e| ApiError(400, e.to_string()))?;
+            if plan.total_cpus as u64 > max_threads {
+                return bad("Requested ranks and threads exceed the configured CPU limit");
+            }
+            v["threads"] = json!(plan.total_cpus);
+            v["execution"] = request;
+            v["layout"] = json!(plan);
+        } else if !b["execution"].is_null() {
+            return bad("MPI execution is unavailable for this model or dataset");
+        }
         let name = if name.is_empty() {
             let mut changes = vec![];
             for (k, label, unit) in [
@@ -431,7 +460,7 @@ impl App {
                 ("onset", "onset", " ms"),
                 ("pulse", "pulse", " ms"),
                 ("weight", "synapse", " µS"),
-                ("threads", "threads", ""),
+                ("threads", if mpi { "CPUs" } else { "threads" }, ""),
             ] {
                 if v[k].as_f64() != defaults[k].as_f64() {
                     changes.push(format!("{label} {}{unit}", v[k].as_f64().unwrap()))
@@ -492,7 +521,7 @@ impl App {
         let v = self.validate(b)?;
         Ok(overlay(
             self.dataset(s(&v["dataset"]))?.topology(&v["simulate"])?,
-            &json!({"job_name":v["name"]}),
+            &json!({"job_name":v["name"],"layout":v["layout"]}),
         ))
     }
     pub fn compartments(&self, b: &V) -> Result<V> {
@@ -676,6 +705,20 @@ impl App {
             ]
             .map(|name| self.root.join(name)),
         );
+        if v["layout"]["ranks"].as_u64().unwrap_or(1) > 1 {
+            code.extend(
+                [
+                    "studio/parallel.py",
+                    "worker/src/main.rs",
+                    "worker/src/execution.rs",
+                    "worker/src/partition.rs",
+                    "worker/src/aggregate.rs",
+                    "worker/src/recordings.rs",
+                    "src/npz.rs",
+                ]
+                .map(|p| self.root.join(p)),
+            );
+        }
         if v["propagation_video"] == true {
             code.extend(
                 [
@@ -730,10 +773,13 @@ impl App {
     fn create(&self, v: &V, snapshot: &V, extra: &V) -> Result<V> {
         let key = id();
         let base = self.state.join(&key);
-        let m = overlay(
+        let mut m = overlay(
             overlay(snapshot.clone(), extra),
             &json!({"id":key,"created":Utc::now().to_rfc3339(),"experiment":v}),
         );
+        if !v["execution"].is_null() {
+            m["execution"] = v["execution"].clone();
+        }
         write(
             &base.join("state.json"),
             &json!({"state":if self.slurm(){"CREATED"}else{"QUEUED"}}),
@@ -764,18 +810,33 @@ impl App {
         let base = self.state.join(key);
         let spec = &m["experiment"];
         if self.slurm() {
+            let layout = &spec["layout"];
+            let mpi = layout["ranks"].as_u64().unwrap_or(1) > 1;
             let mut args = vec![
                 "--repo".into(),
                 s(&m["engine"]).into(),
                 "--runner".into(),
-                "studio".into(),
+                if mpi { "studio-mpi" } else { "studio" }.into(),
                 "--partition".into(),
                 self.partition().into(),
                 "--cpus".into(),
-                spec["threads"].to_string(),
+                if mpi {
+                    &layout["threads_per_rank"]
+                } else {
+                    &spec["threads"]
+                }
+                .to_string(),
                 "--job-name".into(),
                 s(&spec["name"]).into(),
             ];
+            if mpi {
+                args.extend([
+                    "--tasks".into(),
+                    layout["ranks"].to_string(),
+                    "--mpi-plugin".into(),
+                    self.config["mpi_plugin"].as_str().unwrap_or("pmix").into(),
+                ]);
+            }
             if self.config["physical_cores_only"] == true {
                 args.push("--one-thread-per-core".into())
             }
@@ -788,9 +849,18 @@ impl App {
             }
             args.extend([
                 "--".into(),
-                self.root.join("studio/engine.py").display().to_string(),
+                if mpi {
+                    self.worker_path()
+                } else {
+                    self.root.join("studio/engine.py")
+                }
+                .display()
+                .to_string(),
                 base.join("manifest.json").display().to_string(),
             ]);
+            if mpi {
+                args.push(self.root.display().to_string());
+            }
             let p = base.join("state.json");
             write(&p, &json!({"state":"SUBMITTING"}))?;
             if let Err(e) = self.adapter("submit", &base, &args) {
@@ -832,6 +902,12 @@ impl App {
             }
         }
     }
+    fn worker_path(&self) -> PathBuf {
+        self.config["worker_path"]
+            .as_str()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.root.join("target/release/neuronsim-worker"))
+    }
     fn local_run(&self, key: &str) -> Result<()> {
         let base = self.state.join(key);
         let path = base.join("state.json");
@@ -844,14 +920,24 @@ impl App {
             if read(&path)?["state"] == "CANCELLED" {
                 return Ok(());
             }
-            let mut child = Command::new(Path::new(s(&m["engine"])).join(".venv/bin/python"))
-                .arg("-u")
-                .arg(self.root.join("studio/engine.py"))
+            let python = Path::new(s(&m["engine"])).join(".venv/bin/python");
+            let mut command = if m["experiment"]["layout"]["ranks"].as_u64().unwrap_or(1) > 1 {
+                let mut cmd = Command::new(self.worker_path());
+                cmd.env("STUDIO_PYTHON", python)
+                    .env("PYTHONUNBUFFERED", "1");
+                cmd
+            } else {
+                let mut cmd = Command::new(python);
+                cmd.arg("-u")
+                    .arg(self.root.join("studio/engine.py"))
+                    .arg("--threads")
+                    .arg(m["experiment"]["threads"].to_string());
+                cmd
+            };
+            let mut child = command
                 .arg(base.join("manifest.json"))
                 .arg("--output")
                 .arg(&work)
-                .arg("--threads")
-                .arg(m["experiment"]["threads"].to_string())
                 .stdout(log.try_clone()?)
                 .stderr(log)
                 .process_group(0)
@@ -982,7 +1068,11 @@ impl App {
         if state["state"] == "COMPLETED" {
             let previous = state.clone();
             if state["elapsed_seconds"].is_null() {
-                let timing = base.join("slurm/results/execution.json");
+                let timing = if m["experiment"]["layout"]["ranks"].as_u64().unwrap_or(1) > 1 {
+                    base.join("slurm/results/timing.json")
+                } else {
+                    base.join("slurm/results/execution.json")
+                };
                 if self.slurm() && timing.is_file() {
                     state = overlay(state, &read(timing)?)
                 } else if let Ok(md) = base
@@ -1242,7 +1332,7 @@ impl App {
             return Ok(overlay(
                 self.dataset(s(&spec["dataset"]))?
                     .topology(&specs[0]["simulate"])?,
-                &json!({"job_name":name,"variants":variants}),
+                &json!({"job_name":name,"variants":variants,"layout":specs[0]["layout"]}),
             ));
         }
         let snap = self.snapshot(&specs[0])?;

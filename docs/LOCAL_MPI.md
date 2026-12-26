@@ -14,11 +14,11 @@ Set NEURONSIM_WORKER_LIBRARY to the absolute path to libneuronsim_worker.so if u
 
 The optional top-level `execution` object controls the local launcher. With `{"mode":"auto","total_cpus":16}`, Mark's, published ModelDB and multicompartment H-H on Minnie use four ranks with four NEURON threads each. Extracellular stimulation uses 16 ranks with one thread each. The worker caps the budget at the number of selected cells. Without an explicit budget it uses the experiment thread setting, or 16 for MPI field runs because legacy field manifests force one solver thread.
 
-For an explicit layout use `{"mode":"manual","nodes":1,"ranks":2,"threads_per_rank":4,"total_cpus":8}`. Each thread needs at least one cell. Single-cell and LIF runs use one CPU. Point models, imported runtimes and archive datasets retain single-process execution. The existing Studio server and Slurm job command do not invoke this launcher.
+For an explicit layout use `{"mode":"manual","nodes":1,"ranks":2,"threads_per_rank":4,"total_cpus":8}`. Each thread needs at least one cell. Single-cell and LIF runs use one CPU. Point models, imported runtimes and archive datasets retain single-process execution. Studio uses this Rust launcher for multi-rank experiments. Single-process jobs keep their existing Python entry point. See [Slurm execution](SLURM.md#studio-mpi-jobs) for scheduler configuration.
 
 ## Output and ownership
 
-Rust writes execution.json, prepares inputs once and partitions whole cells by estimated morphology size and incoming contacts. Sorted root IDs determine spike GIDs. Each postsynaptic owner receives the edge, the source metadata and the original contact offset for reproducible placement. The Rust worker launches mpiexec and waits for all ranks. Python initializes NEURON on each rank and calls the existing profile, solver and recording hooks.
+Rust writes execution.json, prepares inputs once and partitions whole cells by estimated morphology size and incoming contacts. Sorted root IDs determine spike GIDs. Each postsynaptic owner receives the edge, the source metadata and the original contact offset for reproducible placement. The Rust worker launches mpiexec locally or one srun step inside Slurm, then waits for all ranks. Python initializes NEURON on each rank and calls the existing profile, solver and recording hooks.
 
 ModelRun.local_ids contains owned IDs. ModelRun.parallel is None for ordinary runs. Distributed adapters use its pc, rank, ranks, gids, owners and inputs fields. All ranks advance the same protocol. An exception aborts the communicator.
 

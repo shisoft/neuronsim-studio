@@ -236,6 +236,12 @@ function defaultDraft() {
     name: "",
   };
 }
+function layoutLabel(plan) {
+  const { ranks, threads_per_rank: threads, total_cpus: cpus } = plan;
+  const processes = ranks === 1 ? "1 process" : `${ranks} MPI ranks`;
+  return `${processes} × ${threads} thread${threads === 1 ? "" : "s"} · ${cpus} CPU${cpus === 1 ? "" : "s"}`;
+}
+
 function draft() {
   return (state.drafts[state.dataset] ||= defaultDraft());
 }
@@ -1911,7 +1917,13 @@ async function experiment(token) {
   const videoSupported = !l23 && model.propagation_video;
   const fieldSupported = !l23 && model.extracellular_field;
   const field = fieldSupported && spec.field_v_m;
-  const singleThread = model.runtime === "lif" || Boolean(field);
+  const mpi = !l23 && model.mpi;
+  const manual = mpi && spec.execution?.mode === "manual";
+  const singleThread = model.runtime === "lif" || (field && !mpi);
+  const cpuLimit = state.catalog.max_threads;
+  const execution = () => manual
+    ? { mode: "manual", ranks: spec.execution.ranks, threads_per_rank: field ? 1 : spec.execution.threads_per_rank }
+    : { mode: "auto", total_cpus: spec.threads };
   const availableSweepFields = sweepFields.filter(([key]) => {
     if (field && key === "amplitude") return false;
     if (key === "threads") return false; // Still display thread counts on historical sweeps.
@@ -1926,7 +1938,9 @@ async function experiment(token) {
     amplitude: field ? 0 : spec.amplitude,
     branches: branchProbes ? spec.branches : [],
     propagation_video: videoSupported && Boolean(spec.propagation_video),
-    threads: singleThread ? 1 : spec.threads,
+    threads: singleThread ? 1 : manual ? execution().ranks * execution().threads_per_rank : spec.threads,
+    execution: mpi ? execution() : undefined,
+    layout: undefined,
     compartments_per_cell: targetSupported ? spec.compartments_per_cell : null,
     compartment_grid: fullGrid ? "full_d_lambda" : null,
     simulation_temperature_c: temperatureSupported ? spec.simulation_temperature_c : null,
@@ -1982,11 +1996,11 @@ async function experiment(token) {
         <button type="button" id="stim-current" class="btn ${field ? "" : "primary"}" aria-pressed="${!field}">Current injection</button>
         <button type="button" id="stim-field" class="btn ${field ? "primary" : ""}" aria-pressed="${Boolean(field)}">Extracellular field</button>
       </div>` : ""}
-      ${parameter("threads", "Compute threads", singleThread ? 1 : spec.threads, 1, state.catalog.max_threads, 1, {
-        disabled: singleThread,
-        descriptionId: field ? "field-thread-limit" : "",
-        note: field ? '<small id="field-thread-limit" class="notice">NEURON’s extracellular mechanism requires one thread per simulation.</small>' : "",
-      })}
+      ${parameter("threads", mpi ? (manual ? "Total CPUs" : "CPU budget") : "Compute threads",
+        singleThread ? 1 : manual ? execution().ranks * execution().threads_per_rank : spec.threads, 1, cpuLimit, 1, {
+          disabled: singleThread || manual,
+          note: field && !mpi ? '<small class="notice">Extracellular stimulation requires one thread in this runtime.</small>' : "",
+        })}
       ${timesteps.length ? `<label>Integration timestep (ms)<select id="f-dt_ms">${options(
         timesteps.map(dt => [dt, dt === 0.025 ? "0.025 (default)" : String(dt)]), spec.dt_ms,
       )}</select></label>` : ""}
@@ -2052,6 +2066,15 @@ async function experiment(token) {
     )}${panel(
       "Execution",
       `<div class="panel-body"><span class="pill ok">${state.catalog.scheduler === "slurm" ? "Slurm" : "Local queue"}</span>
+    ${mpi ? `<div class="field-grid execution-layout">
+      <label class="wide-field">CPU allocation<select id="execution-mode">${options(
+        [["auto", "Automatic"], ["manual", "Manual"]], manual ? "manual" : "auto"
+      )}</select></label>
+      ${manual ? `<label>MPI ranks<input id="mpi-ranks" type="number" min="1" max="${cpuLimit}" required value="${esc(spec.execution.ranks)}"></label>
+        <label>Threads per rank<input id="mpi-threads" type="number" min="1" max="${cpuLimit}" required value="${esc(execution().threads_per_rank)}" ${field ? "disabled" : ""}></label>` : ""}
+      <output id="execution-plan" class="wide-field" aria-live="polite"></output>
+      <small class="notice wide-field">${field ? "Extracellular stimulation uses one thread per MPI rank." : manual ? "Each solver thread needs at least one cell." : "Studio divides the CPU budget among the selected cells."} Up to ${cpuLimit} CPUs on one node.</small>
+    </div>` : ""}
     <p class="notice">The run saves its exact cell IDs, settings, and source data hashes.</p>
     ${videoSupported ? `<label class="propagation-option"><input id="f-propagation-video" type="checkbox" ${spec.propagation_video ? "checked" : ""} aria-describedby="propagation-hint"> Generate propagation video</label>
       <p id="propagation-hint" class="notice">Shows gray soma markers and absolute membrane potential along every simulated skeleton. Branch color blends from blue through green to yellow as voltage rises from −80 to +52 mV. Rendering adds time to each run.</p>` : ""}</div>`,
@@ -2179,11 +2202,15 @@ async function experiment(token) {
     measuringCompartments = false;
     showCompartmentDefault();
   };
+  let automaticLayout;
   let estimateRequest = 0;
   let submitting = false;
   const refresh = () => {
     if (token !== epoch) return;
     const request = ++estimateRequest;
+    automaticLayout = null;
+    if (mpi) $("#execution-plan").textContent = "";
+    if (manual) $("#f-threads").value = execution().ranks * execution().threads_per_rank || "";
     $("#launch").disabled = true;
     const isSweep = sweeping();
     $("#launch").textContent = isSweep ? "Start sweep" : "Start simulation";
@@ -2219,6 +2246,10 @@ async function experiment(token) {
       try {
         const check = await api(estimateUrl, body);
         if (token !== epoch || request !== estimateRequest) return;
+        if (mpi && check.layout) {
+          if (!manual) automaticLayout = check.layout;
+          $("#execution-plan").textContent = layoutLabel(check.layout);
+        }
         if (check.variants) {
           $("#sweep-count").textContent = `${check.variants.length} combinations`;
           $("#sweep-variants").innerHTML = check.variants.map((values) => `<li>${esc(sweepValues(values))}</li>`).join("");
@@ -2261,6 +2292,23 @@ async function experiment(token) {
       sweep[key] = event.target.value;
       refresh();
     };
+  }
+  if (mpi) {
+    $("#execution-mode").onchange = (event) => {
+      const cpus = Math.min(spec.simulate.length || 1, spec.threads || 1, cpuLimit);
+      spec.execution = event.target.value === "manual"
+        ? { mode: "manual", ranks: automaticLayout?.ranks ?? cpus, threads_per_rank: automaticLayout?.threads_per_rank ?? 1 }
+        : { mode: "auto" };
+      render();
+    };
+    if (manual) {
+      for (const [id, key] of [["mpi-ranks", "ranks"], ["mpi-threads", "threads_per_rank"]]) {
+        $("#" + id).oninput = (event) => {
+          spec.execution[key] = event.target.valueAsNumber;
+          refresh();
+        };
+      }
+    }
   }
   fields.forEach(
     (field) =>
@@ -2382,12 +2430,13 @@ function measuredProgress(label, done, total) {
   };
 }
 
-function jobPhase(log) {
+function jobPhase(log, job) {
   const stages = {
     preparing: "Preparing inputs",
     building: "Building cells",
     integrating: "Simulating",
     saving: "Saving recordings",
+    aggregating: "Merging rank recordings",
     rendering: "Rendering propagation video",
     publishing: "Publishing recordings",
   };
@@ -2421,6 +2470,18 @@ function jobPhase(log) {
         pairs[2],
       );
     if (/All \d+ cells use/.test(line)) return { label: "Connecting cells" };
+    const rankBuild = line.match(/Rank (\d+): Building cells (\d+)\/(\d+)/);
+    if (rankBuild) {
+      const latest = new Map();
+      for (const [, rank, built] of log.matchAll(/Rank (\d+): Building cells (\d+)\//g))
+        latest.set(rank, Number(built));
+      const total = job?.experiment?.simulate?.length;
+      if (total && latest.size === job.experiment.layout?.ranks) {
+        const done = [...latest.values()].reduce((a, b) => a + b, 0);
+        return measuredProgress(`Building cells · ${fmt(done)} / ${fmt(total)}`, String(done), String(total));
+      }
+      return { label: `Building cells · rank ${rankBuild[1]} · ${rankBuild[2]} / ${rankBuild[3]}` };
+    }
     const built = line.match(
       /(?:Building cells |Loaded )(\d+)\/(\d+)(?: cells)?; elapsed ([\d.]+) s/,
     );
@@ -2477,7 +2538,7 @@ function compartmentUsage(run) {
 }
 
 function showJobProgress(job, log) {
-  const phase = ["RUNNING", "COMPLETING"].includes(job.state) ? jobPhase(log) : null;
+  const phase = ["RUNNING", "COMPLETING"].includes(job.state) ? jobPhase(log, job) : null;
   const complete = job.state === "COMPLETED";
   const waiting = ["CREATED", "SUBMITTING", "QUEUED", "PENDING", "CONFIGURING"].includes(job.state);
   const reason = job.detail && job.detail !== "None" ? job.detail : "";
@@ -2619,7 +2680,7 @@ async function runs(token) {
       current
         ? panel(
             `Job log · ${current.job_id ? "Slurm #" + esc(current.job_id) : current.id.slice(0, 8)}`,
-            `<div class="panel-body"><div id="job-progress" class="notice" role="status">${esc(current.detail || current.state)}</div>
+            `<div class="panel-body">${current.experiment?.layout ? `<div class="notice">${esc(layoutLabel(current.experiment.layout))}</div>` : ""}<div id="job-progress" class="notice" role="status">${esc(current.detail || current.state)}</div>
       <div class="job-meter" id="job-meter" hidden>
         <div class="job-meter-caption"><span id="job-meter-label">Stage progress</span><strong id="job-meter-value"></strong></div>
         <progress id="job-progress-bar" max="100" aria-labelledby="job-meter-label" aria-describedby="job-progress"></progress>
@@ -2699,6 +2760,7 @@ async function runs(token) {
       const run = list.find((item) => item.id === duplicate);
       const copy = structuredClone(run.experiment);
       if (copy.name_source === "auto") copy.name = "";
+      if (copy.execution?.mode === "auto") copy.threads = copy.execution.total_cpus ?? copy.threads;
       state.drafts[state.dataset] = copy;
       delete state.sweepDrafts[state.dataset];
       route("experiment");
@@ -3505,8 +3567,9 @@ function replaySetup(run, info, summary, datasetName) {
   ]) + section("Execution", [
     ["Solver", summary?.solver],
     ["NEURON version", runtime?.neuron ?? summary?.neuron_version ?? summary?.solver_version],
-    ["Compute threads", count(threads)],
-    ["MPI ranks", count(summary?.mpi_ranks)],
+    ["Total CPUs", count(spec.layout?.total_cpus ?? summary?.execution?.total_cpus ?? threads)],
+    ["MPI ranks", count(summary?.mpi_ranks ?? spec.layout?.ranks)],
+    ["Threads per rank", count(spec.layout?.threads_per_rank ?? threads)],
     ["Slurm job", run?.job_id],
     ["Wall time", wallTime(run).replace(/^Wall time /, "")],
     ["Propagation video", info.propagation_video ? `${fmt(info.propagation_video.frames)} frames` : ""],
@@ -3752,7 +3815,8 @@ async function compare(token) {
     ],
     ["Contacts", (x) => x.anatomical_contact_count ?? x.simulated_contacts],
     ["Simulated cells", (x) => x.neurons ?? x.simulated_cells],
-    ["Threads", (x) => x.threads],
+    ["MPI ranks", (x) => x.mpi_ranks],
+    ["Threads per rank", (x) => x.threads],
   ];
   const differences = comparableFields.filter(
     ([, get]) => get(settingsA) !== get(settingsB),

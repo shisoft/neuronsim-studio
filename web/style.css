@@ -682,6 +682,17 @@ tr.selected td:first-child {
   width: 100%;
   min-width: 0;
 }
+.execution-layout {
+  margin: 12px 0;
+  gap: 9px;
+}
+.execution-layout output {
+  font-size: 14px;
+  font-weight: 600;
+}
+.execution-layout output:empty {
+  display: none;
+}
 .run-provenance [hidden] {
   display: none;
 }

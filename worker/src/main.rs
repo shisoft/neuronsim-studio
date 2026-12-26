@@ -1,4 +1,4 @@
-//! Local, one-node launcher for resolved Studio manifests.
+//! Single-node local and Slurm launcher for resolved Studio manifests.
 mod aggregate;
 mod archive;
 mod execution;
@@ -22,12 +22,33 @@ use std::{
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     ensure!(
-        args.len() == 3 && args[1] == "--output",
-        "Usage: neuronsim-worker MANIFEST --output NEW_DIRECTORY"
+        (args.len() == 3 || (args.len() == 5 && args[3] == "--slurm")) && args[1] == "--output",
+        "Usage: neuronsim-worker MANIFEST --output NEW_DIRECTORY [--slurm MPI_PLUGIN]"
     );
     let input = fs::read_to_string(&args[0])?;
     let job: Value = serde_json::from_str(&input)?;
     let plan = execution::resolve(&job)?;
+    let slurm = args.get(4);
+    if slurm.is_some() {
+        let allocated = |key: &str| -> Result<usize> {
+            Ok(env::var(key)
+                .with_context(|| format!("Missing {key}"))?
+                .parse()?)
+        };
+        ensure!(
+            plan.ranks > 1
+                && allocated("SLURM_NTASKS")? == plan.ranks
+                && allocated("SLURM_CPUS_PER_TASK")? == plan.threads_per_rank
+                && allocated("SLURM_JOB_NUM_NODES")? == 1,
+            "Slurm allocation differs from the requested MPI layout"
+        );
+    }
+    if let Some(layout) = job["experiment"].get("layout") {
+        ensure!(
+            *layout == serde_json::to_value(&plan)?,
+            "Execution plan has changed since submission"
+        );
+    }
     let output = PathBuf::from(&args[2]);
     fs::create_dir(&output).context("Choose a new output directory")?;
     let output = output.canonicalize()?;
@@ -47,11 +68,21 @@ fn main() -> Result<()> {
             .arg(plan.threads_per_rank.to_string());
         cmd
     } else {
+        println!("Studio stage: preparing");
         let data = Path::new(job["data"].as_str().context("Missing data directory")?);
         rayon::ThreadPoolBuilder::new()
             .num_threads(plan.total_cpus)
             .build()?
-            .install(|| prepare::prepare(&input, &output, None))?;
+            .install(|| {
+                prepare::prepare(
+                    &input,
+                    &output,
+                    Path::new(&args[0])
+                        .parent()
+                        .and_then(Path::parent)
+                        .map(Path::to_owned),
+                )
+            })?;
         partition::split(
             &output,
             data,
@@ -59,12 +90,26 @@ fn main() -> Result<()> {
             plan.threads_per_rank,
             job["experiment"]["compartments_per_cell"].as_u64(),
         )?;
-        let mut cmd = Command::new("mpiexec");
-        cmd.arg("-n")
-            .arg(plan.ranks.to_string())
-            .arg(python)
-            .args(["-m", "studio.parallel"])
-            .arg(&output);
+        let mut cmd = if let Some(plugin) = slurm {
+            let mut cmd = Command::new("srun");
+            let bind = if env::var("SLURM_THREADS_PER_CORE").as_deref() == Ok("1") {
+                "threads"
+            } else {
+                "cores"
+            };
+            cmd.arg(format!("--mpi={}", plugin.to_string_lossy()))
+                .arg("--kill-on-bad-exit=1")
+                .arg("--nodes=1")
+                .arg(format!("--ntasks={}", plan.ranks))
+                .arg(format!("--cpus-per-task={}", plan.threads_per_rank))
+                .arg(format!("--cpu-bind={bind}"));
+            cmd
+        } else {
+            let mut cmd = Command::new("mpiexec");
+            cmd.arg("-n").arg(plan.ranks.to_string());
+            cmd
+        };
+        cmd.arg(python).args(["-m", "studio.parallel"]).arg(&output);
         cmd
     };
     cmd.env("NEURON_MODULE_OPTIONS", "-nogui")

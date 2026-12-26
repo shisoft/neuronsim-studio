@@ -1,5 +1,7 @@
 mod catalog;
 mod dataset;
+#[path = "../worker/src/execution.rs"]
+mod execution;
 mod jobs;
 mod replay;
 

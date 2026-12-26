@@ -27,12 +27,21 @@ fi
 case "$runner" in
     minnie) command=("$python" -u -m neuronsim) ;;
     l23) command=("$python" -u tools/run_l23.py) ;;
+    studio-mpi)
+        worker=$1
+        manifest=$2
+        # One coordinator in the batch allocation. It starts one srun step for all ranks.
+        cd "$3"
+        export STUDIO_PYTHON="$python" PYTHONUNBUFFERED=1
+        ;;
     studio) command=("$python" -u "$1"); shift ;;
     *) echo "Unknown runner $runner" >&2; exit 2 ;;
 esac
 
 echo "NeuronSim started as Slurm job $SLURM_JOB_ID"
-if [[ -n "$shards" ]]; then
+if [[ "$runner" == studio-mpi ]]; then
+    "$worker" "$manifest" --output "$work/results" --slurm "$mpi_plugin"
+elif [[ -n "$shards" ]]; then
     echo "Running MPI integration"
     srun --mpi="$mpi_plugin" --cpu-bind="$cpu_bind" "${command[@]}" "$@" \
         --output "$work/ranks" --threads "$threads" --mpi-shards "$shards"
@@ -43,7 +52,7 @@ else
     srun --ntasks=1 --cpu-bind="$cpu_bind" "${command[@]}" "$@" \
         --output "$work/results" --threads "$threads"
 fi
-if [[ "$runner" == studio ]]; then
+if [[ "$runner" == studio || "$runner" == studio-mpi ]]; then
     echo "Studio stage: publishing"
 fi
 
@@ -64,8 +73,11 @@ PY
 fi
 read -r finished _ < /proc/uptime
 elapsed_cs=$(( 10#${finished/./} - 10#${started/./} ))
+timing="$work/results/execution.json"
+if [[ "$runner" == studio-mpi ]]; then
+    timing="$work/results/timing.json"
+fi
 printf '{"elapsed_seconds": %d.%02d}\n' \
-    "$((elapsed_cs / 100))" "$((elapsed_cs % 100))" \
-    > "$work/results/execution.json"
+    "$((elapsed_cs / 100))" "$((elapsed_cs % 100))" > "$timing"
 mv -T "$work/results" "$run/results"
 echo "NeuronSim results ready"

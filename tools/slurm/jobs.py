@@ -53,6 +53,14 @@ def submit(options, runner_args):
             raise ValueError("Requested Slurm tasks must equal the prepared shard count")
         if any(word.startswith("--branch") for word in runner_args):
             raise ValueError("The MPI runner does not support branch recording")
+    elif options.runner == "studio-mpi":
+        if options.tasks < 2 or not re.fullmatch(r"[A-Za-z0-9_-]+", options.mpi_plugin or ""):
+            raise ValueError("Studio MPI requires multiple ranks and a Slurm MPI plugin")
+        if len(runner_args) != 3:
+            raise ValueError("Expected Studio worker, manifest and checkout paths")
+        layout = json.loads(Path(runner_args[1]).read_text())["experiment"]["layout"]
+        if (layout["ranks"], layout["threads_per_rank"]) != (options.tasks, options.cpus):
+            raise ValueError("Slurm request disagrees with the Studio execution plan")
     elif options.tasks != 1 or options.mpi_plugin:
         raise ValueError("Multiple tasks and an MPI plugin require prepared MPI shards")
 
@@ -134,7 +142,7 @@ def main():
     launch = commands.add_parser("submit")
     for command in (launch, *(commands.add_parser(name) for name in ("status", "cancel", "logs"))):
         command.add_argument("run", type=Path, help="Unique run attempt directory")
-    launch.add_argument("--runner", choices=("minnie", "l23", "studio"), required=True)
+    launch.add_argument("--runner", choices=("minnie", "l23", "studio", "studio-mpi"), required=True)
     launch.add_argument("--repo", type=Path, default=DEFAULT_ENGINE, help="NeuronSim checkout (defaults to sibling NeuronSim)")
     launch.add_argument("--python", type=Path, help="Defaults to the checkout’s .venv/bin/python")
     launch.add_argument("--partition", default="neuronsim")

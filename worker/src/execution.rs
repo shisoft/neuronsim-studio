@@ -30,6 +30,13 @@ pub struct Execution {
     pub total_cpus: usize,
 }
 
+pub fn supports_runtime(runtime: &str) -> bool {
+    matches!(
+        runtime,
+        "published" | "downloaded" | "marks-model" | "hh-multicompartment"
+    )
+}
+
 pub fn resolve(job: &Value) -> Result<Execution> {
     let req: Request = job
         .get("execution")
@@ -64,10 +71,8 @@ pub fn resolve(job: &Value) -> Result<Execution> {
         .context("Missing model")?;
     let field = !spec["field_v_m"].is_null();
     let serial = runtime == "lif" || ids.len() == 1;
-    let distributed = matches!(
-        runtime,
-        "published" | "downloaded" | "marks-model" | "hh-multicompartment"
-    ) && job.get("dataset_kind").unwrap_or(&spec["dataset"]) == "minnie"
+    let distributed = supports_runtime(runtime)
+        && job.get("dataset_kind").unwrap_or(&spec["dataset"]) == "minnie"
         && job["package"].is_null()
         && (job["model_entrypoint"] == "studio/morphology_model.py"
             || (job["model_entrypoint"].is_null() && job["model_interface"] != "python-v1"));

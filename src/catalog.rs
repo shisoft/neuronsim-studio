@@ -291,6 +291,13 @@ impl App {
             _ => &[],
         }
     }
+    pub fn supports_mpi(&self, key: &str) -> bool {
+        let runtime = self.runtime(key);
+        self.config["mpi_enabled"] != false
+            && execution::supports_runtime(key)
+            && runtime["entrypoint"] == MORPH_ENTRY
+            && runtime["package"].is_null()
+    }
     pub fn supports_field(&self, key: &str) -> bool {
         matches!(key, "published" | "downloaded" | "marks-model" | "hh-multicompartment")
             && self.runtime(key)["entrypoint"] == MORPH_ENTRY
@@ -394,13 +401,13 @@ impl App {
             steps.push((
                 "Slurm batch script",
                 "tools/slurm/neuronsim.sbatch",
-                "Runs the Python worker with srun and publishes the completed recordings.",
+                "Launches the simulation inside its Slurm allocation and publishes completed recordings.",
             ));
         }
         steps.push((
             "Studio worker",
             "studio/engine.py",
-            "Reads the experiment manifest, prepares inputs and selects the runtime adapter.",
+            "Selects the model adapter for a single process or an MPI rank.",
         ));
 
         steps
@@ -472,6 +479,7 @@ impl App {
                     v.clone(),
                     &json!({"available":self.available(k),"point_model":point(k),"timesteps_ms":self.timestep_options(k),
                         "extracellular_field": self.supports_field(k),
+                        "mpi": self.supports_mpi(k),
                         "branch_voltage": self.model_supports(k,"branch_voltage"),
                         "propagation_video": self.model_supports(k,"propagation_video"),
                         "target_compartments": self.model_supports(k,"target_compartments"),

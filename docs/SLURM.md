@@ -94,7 +94,7 @@ Use a fresh directory for each attempt. The submit command returns `job_id` and 
 
 On Genoa, the existing L2/3 reference checkout is `$HOME/NeuronSim-l23-current.9iguVDCM` and its dataset is in `data/` under that checkout. For Minnie, use the existing `$HOME/NeuronSim-minnie-column.WCVsAeuu` checkout or a more recent checkout that includes the MPI runner. When the checkouts are siblings named `NeuronSim-Studio` and `NeuronSim`, the adapter finds the engine by default.
 
-For a threaded Minnie run, use `--runner minnie` and pass the usual Minnie runner options after `--`. For single-node MPI, point `--mpi-shards` at existing prepared shards, set `--tasks` to the shard count, and choose the site's launcher plugin using `srun --mpi=list`. The batch script runs the MPI merge before publishing. Use the repository's supported Python MPI environment on the compute node. The threaded runner supports branch recording. The current MPI runner supports population recordings.
+For a threaded Minnie run, use `--runner minnie` and pass the usual Minnie runner options after `--`. For single-node MPI, point `--mpi-shards` at existing prepared shards, set `--tasks` to the shard count, and choose the site's launcher plugin using `srun --mpi=list`. The batch script runs the MPI merge before publishing. Use the repository's supported Python MPI environment on the compute node. The threaded runner supports branch recording. This pre-sharded CLI runner supports population recordings. Studio uses the separate workflow below.
 
 ## Web UI contract
 
@@ -113,6 +113,23 @@ The Genoa setup uses Slurm controller state with one-day retention. Configure ac
 
 See the scheduler references for [sbatch](https://slurm.schedmd.com/sbatch.html), [squeue](https://slurm.schedmd.com/squeue.html), [sacct](https://slurm.schedmd.com/sacct.html), and [scancel](https://slurm.schedmd.com/scancel.html).
 
+## Studio MPI jobs
+
+Build the workspace with `cargo build --workspace --release --locked`. Place `neuronsim-worker`, `libneuronsim_worker.so` and `neuronsim-video` in the shared Studio checkout under `target/release/`. Set `worker_path` to an absolute path to override the coordinator location. Install unzip, an MPI-enabled NEURON and mpi4py linked to the same MPI implementation on workers. Use the [local worker checks](LOCAL_MPI.md) to verify the engine supports global GIDs and deterministic contact offsets.
+
+Studio enables MPI by default for supported Minnie models. Set `"mpi_enabled": false` on hosts without MPI support. The default `mpi_plugin` is `pmix`. Check `srun --mpi=list` and set the plugin to a value compatible with the site's MPI build. Validate a short two-rank run on the target partition before enabling large jobs.
+
+In **Experiment → Execution**, choose **Automatic** to use the CPU budget, or **Manual** to set ranks and threads per rank. For 16 CPUs and at least 16 cells, the default current-injection layout is four ranks with four threads each. Extracellular stimulation uses 16 single-threaded ranks. Manual layouts must fit both the selected cells and the configured CPU cap. One layout applies across sweep variants.
+
+For multi-rank jobs Studio requests one node, one Slurm task per rank and one CPU per solver thread in each task. A single Rust coordinator runs in the batch allocation, verifies the allocation, prepares inputs and launches one `srun` step with `--kill-on-bad-exit=1`. It merges the rank recordings and renders any requested video before publication. Slurm tracks a single job ID for logs and cancellation. The resolved layout is stored in `experiment.layout` and `results/execution.json`, and elapsed wall time in `results/timing.json`. Older single-process runs retain their original timing format.
+
+For a local integration test run the following from the Studio checkout with the MPI environment active. It substitutes scheduler commands, uses real MPI and NEURON, and checks submission, cancellation, recording publication and HTTP replay. It does not validate the site's MPI plugin or CPU binding.
+
+```bash
+"$STUDIO_PYTHON" tests/slurm_mpi_contract.py target/release/neuronsim-studio \
+  /path/to/NeuronSim /path/to/minnie/data /path/to/rerun.py
+```
+
 ## Start the Studio on a Slurm node
 
 Create a host configuration from [the example](studio.example.json). Paths refer to the compute host. The engine checkout and its Python environment must be readable inside each allocation. The Studio directory and the run directory must also be visible there. Launch the installed Rust server from the Studio checkout:
@@ -127,7 +144,7 @@ From the workstation, open a loopback tunnel and visit `http://127.0.0.1:8768`:
 ssh -N -L 8768:127.0.0.1:8770 Shisoft-Genoa
 ```
 
-New browser experiments default to 16 compute threads, capped at the host’s `max_threads`. Threads can be adjusted per experiment and are fixed across a sweep. On Genoa the cap is 96, one usable hardware thread per physical core, with `physical_cores_only` enabled. Slurm allocates CPUs according to that setting and the batch step binds to hardware threads. Each job gets the chosen name, or an automatic name listing changes from the dataset’s default protocol, model, thread count, and selection counts. Automatically named jobs recalculate their label when duplicated. The scheduler name includes a unique attempt suffix while Studio displays the full label.
+New browser experiments default to a budget of 16 CPUs, capped at the host’s `max_threads`. CPU settings can be adjusted per experiment and are fixed across a sweep. On Genoa the cap is 96, one usable hardware thread per physical core, with `physical_cores_only` enabled. Slurm allocates CPUs according to that setting and the batch step binds to hardware threads. Each job gets the chosen name, or an automatic name listing changes from the dataset’s default protocol, model, thread count, and selection counts. Automatically named jobs recalculate their label when duplicated. The scheduler name includes a unique attempt suffix while Studio displays the full label.
 
 Workers load `target/release/libneuronsim_worker.so` from the shared Studio checkout. Apply the [engine I/O hooks and test the shared build](../README.md#run-the-studio) on the storage host. To install the library elsewhere, export `NEURONSIM_WORKER_LIBRARY` in the worker environment. Sweep selection tables reside under `state/sweeps/<sweep-id>.inputs/`. Variants verify their input SHA-256 hashes and reuse the filtered tables when the selection and input revision match.
 
