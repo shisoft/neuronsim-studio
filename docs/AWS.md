@@ -114,6 +114,21 @@ systemctl is-active neuronsim-studio-parallelcluster
 curl -fsS http://127.0.0.1:8770/api/catalog | jq '.scheduler, .scheduler_ready'
 ```
 
+### MPI and video environment
+
+Slurm inherits the submitting service's environment. When the cluster uses Amazon Open MPI 5 and the engine bundles FFmpeg via `imageio-ffmpeg`, set the following variables in the executor service drop-in. Substitute the absolute release and engine paths from the deployment. The two releases can have different revisions. The example assumes a matching mpi4py wheel unpacked under the release's `mpi` directory. Omit that directory if mpi4py is installed in the engine environment.
+
+```ini
+[Service]
+Environment=PATH=/opt/slurm/bin:/opt/amazon/openmpi5/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LD_LIBRARY_PATH=/opt/amazon/openmpi5/lib
+Environment=MPI_LIB_NRN_PATH=/opt/amazon/openmpi5/lib/libmpi.so
+Environment=PYTHONPATH=/srv/neuronsim/code/releases/STUDIO_REV/mpi:/srv/neuronsim/code/releases/ENGINE_REV/engine
+Environment=NEURONSIM_ENGINE_PREFIX=/srv/neuronsim/code/releases/ENGINE_REV/engine/.venv
+```
+
+The Rust coordinator checks the renderer before starting the MPI ranks. If the worker has no system FFmpeg, set `NEURONSIM_ENGINE_PREFIX` as above or set `NEURONSIM_FFMPEG` to the worker's executable. A check from an interactive shell alone can miss a missing service variable. After restarting the service, submit a short video job through Studio and verify that replay serves the video and branch traces.
+
 ## 5. Connect the browser
 
 For an initial private test, set `HEAD_INSTANCE_ID` from the cluster description and run this on the workstation. Open `http://127.0.0.1:8770` while the session is connected.
@@ -142,7 +157,7 @@ Open **Catalog → Models → Import model** on the normal HTTPS endpoint. The e
 Production runs a versioned release on shared storage. The release promoted on December 11, 2026 (UTC) used `/srv/neuronsim/code/releases/7392115/{studio,engine}`. The frontend proxies authenticated HTTPS to the executor on private port 8770. The port 8080 debug deployment has been retired.
 
 1. On the executor, record the effective working directory, executable and configuration with `systemctl cat neuronsim-studio-parallelcluster`. Save the current release drop-in for rollback. Use the active configuration to identify the state directory and scheduler namespace.
-2. On the writable storage host, stage the target commit in a **new** release directory. Stage the compatible engine with both patches and a worker-accessible Python environment. Build the Cargo workspace with `cargo build --release --locked` on a compatible Linux host. Install `neuronsim-studio`, `neuronsim-worker`, `neuronsim-video`, and `libneuronsim_worker.so` under the release’s `studio/target/release/`.
+2. On the writable storage host, stage the target commit in a **new** release directory. Stage the compatible engine with both patches and a worker-accessible Python environment. Build the Cargo workspace with `cargo build --workspace --release --locked` on a compatible Linux host. Install `neuronsim-studio`, `neuronsim-worker`, `neuronsim-video`, and `libneuronsim_worker.so` under the release’s `studio/target/release/`. Check the [MPI and video environment](#mpi-and-video-environment) for the new paths.
 3. Copy the active host configuration to a release-specific file and update its `engine` path. Preserve the catalog and run state, dataset paths, namespace, and proxy settings. Check `/opt/slurm/bin/squeue` before cutover.
 4. Update the active release drop-in on the executor. Set `WorkingDirectory` to the new Studio directory and `Environment=NEURONSIM_STUDIO_CONFIG=...` to the new configuration. Clear `ExecStart=` before setting it to the release’s absolute `neuronsim-studio --port 8770` command. Run `sudo systemctl daemon-reload` and `sudo systemctl restart neuronsim-studio-parallelcluster`.
 5. Compare dataset, model and run IDs before and after cutover. Verify HTTPS authentication, a saved replay, and a short simulation. To roll back, restore the previous drop-in and repeat daemon-reload and restart. Keep previous release directories while jobs or saved manifests reference them.
