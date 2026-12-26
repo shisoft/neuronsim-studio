@@ -1,7 +1,14 @@
 //! Local, one-node launcher for resolved Studio manifests.
+mod aggregate;
+mod archive;
 mod execution;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../../src/npz.rs"]
+mod npz;
 mod partition;
 mod prepare;
+mod recordings;
 
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
@@ -60,11 +67,57 @@ fn main() -> Result<()> {
             .arg(&output);
         cmd
     };
-    // Replace the coordinator so signals and exit status go directly to the launcher.
-    let error = cmd
-        .env("NEURON_MODULE_OPTIONS", "-nogui")
+    cmd.env("NEURON_MODULE_OPTIONS", "-nogui")
         .env("OPENBLAS_NUM_THREADS", "1")
         .env("OMP_NUM_THREADS", "1")
-        .exec();
-    Err(error).context("Starting local Studio worker")
+        .env_remove("NEURONSIM_MPI_CAPTURE");
+    let renderer = env::var_os("NEURONSIM_VIDEO_RENDERER")
+        .map(PathBuf::from)
+        .unwrap_or(env::current_exe()?.with_file_name("neuronsim-video"));
+    let video = job["experiment"]["propagation_video"] == true;
+    if video {
+        cmd.env("NEURONSIM_VIDEO_RENDERER", &renderer);
+    }
+    if plan.ranks == 1 {
+        return Err(cmd.exec()).context("Starting local Studio worker");
+    }
+    let scratch = if video {
+        ensure!(
+            Command::new(&renderer).arg("--check").status()?.success(),
+            "Video renderer unavailable"
+        );
+        let dir = tempfile::Builder::new()
+            .prefix(".capture-")
+            .tempdir_in(&output)?;
+        cmd.env("NEURONSIM_MPI_CAPTURE", dir.path());
+        Some(dir)
+    } else {
+        None
+    };
+    let status = cmd.status().context("Starting local MPI ranks")?;
+    ensure!(status.success(), "MPI ranks exited with {status}");
+    aggregate::publish(
+        &output,
+        &job,
+        &plan,
+        scratch.as_ref().map(|s| (s.path(), renderer.as_path())),
+    )?;
+    // Keep diagnostics and connectivity, drop redundant voltage copies only after publication.
+    if env::var_os("NEURONSIM_KEEP_SHARDS").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        for rank in 0..plan.ranks {
+            let folder = output.join(format!("ranks/rank{rank:04}"));
+            for name in [
+                "branch_geometry.json",
+                "long_protocol/recordings.npz",
+                "long_protocol/branch_recordings.npz",
+            ] {
+                if let Err(e) = fs::remove_file(folder.join(name)) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("Could not remove duplicate {name}: {e}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

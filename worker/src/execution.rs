@@ -69,7 +69,6 @@ pub fn resolve(job: &Value) -> Result<Execution> {
         "published" | "downloaded" | "marks-model" | "hh-multicompartment"
     ) && job.get("dataset_kind").unwrap_or(&spec["dataset"]) == "minnie"
         && job["package"].is_null()
-        && spec["propagation_video"] != true
         && (job["model_entrypoint"] == "studio/morphology_model.py"
             || (job["model_entrypoint"].is_null() && job["model_interface"] != "python-v1"));
     let (ranks, threads) = match req.mode {
@@ -158,7 +157,7 @@ mod tests {
         j["experiment"]["threads"] = json!(1);
         assert_eq!(layout(&j), (16, 1));
         j["experiment"]["propagation_video"] = json!(true);
-        assert_eq!(layout(&j), (1, 1));
+        assert_eq!(layout(&j), (16, 1));
         let mut j = job();
         j["model_runtime"] = json!("lif");
         assert_eq!(layout(&j), (1, 1));

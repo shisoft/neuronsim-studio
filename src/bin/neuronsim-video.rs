@@ -26,6 +26,8 @@ struct Soma {
 struct Capture {
     times: Vec<f64>,
     compartments: usize,
+    #[serde(default)]
+    shards: Vec<usize>,
     somas: HashMap<String, Soma>,
     targets: HashSet<String>,
     onset: f64,
@@ -48,22 +50,52 @@ fn render(work: &Path, results: &Path, threads: usize) -> Result<()> {
             && capture.times.windows(2).all(|t| t[0] < t[1]),
         "Invalid frame schedule"
     );
-    let mut samples = BufReader::new(File::open(work.join("voltage.f32"))?);
     let row_size = capture
         .compartments
         .checked_mul(4)
         .context("Invalid frame size")?;
-    ensure!(
-        Some(samples.get_ref().metadata()?.len())
-            == (row_size as u64).checked_mul(capture.times.len() as u64),
-        "Incomplete voltage recording"
-    );
+    let mut samples = Vec::new();
+    let mut geometry = Vec::new();
+    let mut total = 0usize;
+    let sizes = if capture.shards.is_empty() {
+        std::slice::from_ref(&capture.compartments)
+    } else {
+        &capture.shards
+    };
+    for (rank, &count) in sizes.iter().enumerate() {
+        ensure!(
+            count > 0 && count <= capture.compartments - total,
+            "Invalid capture shard"
+        );
+        let folder = if capture.shards.is_empty() {
+            work.to_owned()
+        } else {
+            work.join(format!("rank{rank:04}"))
+        };
+        let stream = File::open(folder.join("voltage.f32"))?;
+        ensure!(
+            Some(stream.metadata()?.len())
+                == ((count * 4) as u64).checked_mul(capture.times.len() as u64),
+            "Incomplete voltage recording"
+        );
+        samples.push((BufReader::new(stream), total * 4..(total + count) * 4));
+        if !capture.shards.is_empty() {
+            geometry.push((
+                BufReader::new(File::open(folder.join("sections.bin"))?),
+                count,
+            ));
+        }
+        total += count;
+    }
+    ensure!(total == capture.compartments, "Missing voltage shards");
     let geometry_pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()?;
     let mut scene = geometry_pool.install(|| {
         let path = work.join("projected.bin");
-        if path.is_file() {
+        if !geometry.is_empty() {
+            Scene::load_shards(geometry, capture.compartments)
+        } else if path.is_file() {
             Scene::load_prepared(BufReader::new(File::open(path)?), capture.compartments)
         } else {
             Scene::load(
@@ -78,7 +110,10 @@ fn render(work: &Path, results: &Path, threads: usize) -> Result<()> {
         .num_threads(threads.saturating_sub(encoder_threads).max(1))
         .build()?;
     let legend = Legend::new(scene.scale)?;
-    let field = capture.field_v_m.map(legend::FieldIndicator::new).transpose()?;
+    let field = capture
+        .field_v_m
+        .map(legend::FieldIndicator::new)
+        .transpose()?;
     let path = results.join("recordings.npz");
     let times = Array::load(&path, "time_ms")?.vector()?;
     let roots = Array::load(&path, "root_ids")?.ids()?;
@@ -164,7 +199,9 @@ fn render(work: &Path, results: &Path, threads: usize) -> Result<()> {
                 times.get(sample).is_some_and(|v| (v - t).abs() <= 1e-7),
                 "Soma and video timestamps disagree at {t} ms"
             );
-            samples.read_exact(&mut bytes)?;
+            for (stream, range) in &mut samples {
+                stream.read_exact(&mut bytes[range.clone()])?;
+            }
             for (v, b) in voltages.iter_mut().zip(bytes.as_chunks::<4>().0) {
                 *v = f32::from_le_bytes(*b);
                 ensure!(v.is_finite(), "Nonfinite voltage at frame {frame}");
@@ -195,7 +232,10 @@ fn render(work: &Path, results: &Path, threads: usize) -> Result<()> {
             }
             legend.draw_scale(&mut pixels);
             if let Some(indicator) = &field {
-                indicator.draw(&mut pixels, t >= capture.onset && t < capture.onset + capture.pulse);
+                indicator.draw(
+                    &mut pixels,
+                    t >= capture.onset && t < capture.onset + capture.pulse,
+                );
             }
             stdin.write_all(pixels.as_flattened())?;
             if frame % 100 == 0 || frame + 1 == capture.times.len() {

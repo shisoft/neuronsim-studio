@@ -1,4 +1,5 @@
 """Bridge live NEURON sections and voltage pointers to the Rust video worker."""
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -42,6 +43,8 @@ class VoltageCapture:
 
     def prepare(self):
         required = len(self.times) * self.count * 4
+        if int(self.pc.nhost()) > 1:
+            required = self.pc.allreduce(required, 1)
         if required > shutil.disk_usage(self.work).free:
             raise RuntimeError(f"Propagation video needs {required / 2**30:.1f} GiB of scratch space")
         self.pointers = self.h.PtrVector(self.count)
@@ -50,7 +53,7 @@ class VoltageCapture:
             return native.bind_sections(path, self.roots, self.cells.section_names,
                                         self.pointers, self.count)
 
-        if self.threads == 1:
+        if self.threads == 1 or int(self.pc.nhost()) > 1:
             self.soma_rows = bind(self.work / "sections.bin")
         else:
             # Only the simulator touches live voltage pointers. The bounded OS pipe
@@ -77,11 +80,12 @@ class VoltageCapture:
             if time_ms > float(self.h.t) + 1e-8:
                 if self.solve_started is None:
                     self.solve_started = self.last_report = time.monotonic()
-                    print("Studio stage: integrating", flush=True)
-                    print(f"Integrating first {time_ms:g} ms of {self.duration_ms:g} ms", flush=True)
+                    if int(self.pc.id()) == 0:
+                        print("Studio stage: integrating", flush=True)
+                        print(f"Integrating first {time_ms:g} ms of {self.duration_ms:g} ms", flush=True)
                 self.pc.psolve(time_ms)
                 now = time.monotonic()
-                if self.captured == 1 or now - self.last_report >= 10:
+                if int(self.pc.id()) == 0 and (self.captured == 1 or now - self.last_report >= 10):
                     print(f"long_protocol: {time_ms:g}/{self.duration_ms:g} ms; "
                           f"solve {now - self.solve_started:.2f} s", flush=True)
                     self.last_report = now
@@ -103,7 +107,9 @@ def install(simulation, output, settings, field_v_m=None):
         raise RuntimeError("Install the neuronsim-video Rust executable on the worker")
     env = os.environ.copy()
     env["NEURONSIM_ENGINE_PREFIX"] = sys.prefix
-    subprocess.run([renderer, "--check"], env=env, check=True)
+    scratch_root = os.environ.get("NEURONSIM_MPI_CAPTURE")
+    if not scratch_root:
+        subprocess.run([renderer, "--check"], env=env, check=True)
 
     def handle_term(signum, _frame):
         raise SystemExit(128 + signum)
@@ -112,7 +118,13 @@ def install(simulation, output, settings, field_v_m=None):
                        partition, clamps, recording, branches, first):
         old_signal = signal.signal(signal.SIGTERM, handle_term)
         try:
-            with TemporaryDirectory(prefix=".video-", dir=output) as scratch:
+            if scratch_root:
+                directory = Path(scratch_root) / output.name
+                directory.mkdir()
+                scratch_dir = nullcontext(directory)
+            else:
+                scratch_dir = TemporaryDirectory(prefix=".video-", dir=output)
+            with scratch_dir as scratch:
                 work = Path(scratch)
                 capture = VoltageCapture(h, pc, cells, recording, protocol, settings, work, shared["segments"],
                                          renderer, shared["threads"])
@@ -133,6 +145,8 @@ def install(simulation, output, settings, field_v_m=None):
                     manifest["field_v_m"] = field_v_m
                     manifest["targets"] = []
                 (work / "capture.json").write_text(json.dumps(manifest, allow_nan=False))
+                if scratch_root:
+                    return  # The Rust coordinator renders once after all ranks exit.
                 print("Studio stage: rendering", flush=True)
                 subprocess.run([renderer, work, folder / protocol.label, str(shared["threads"])],
                                env=env, check=True)

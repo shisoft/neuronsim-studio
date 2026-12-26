@@ -190,6 +190,25 @@ impl Scene {
     pub fn load(input: impl BufRead, count: usize) -> Result<Self> {
         Self::from_edges(edges(input, count)?, count)
     }
+    pub fn load_shards(
+        inputs: impl IntoIterator<Item = (impl BufRead, usize)>,
+        count: usize,
+    ) -> Result<Self> {
+        let mut all = Vec::new();
+        let mut base = 0;
+        for (input, size) in inputs {
+            project_sections(input, size, |mut piece| {
+                for edge in &mut piece {
+                    edge.index += base;
+                }
+                all.extend(piece);
+                Ok(())
+            })?;
+            base += size;
+        }
+        ensure!(base == count, "Geometry shard size mismatch");
+        Self::from_edges(all, count)
+    }
     pub fn load_prepared(mut input: impl BufRead, count: usize) -> Result<Self> {
         ensure!(
             &bytes::<4>(&mut input)? == b"NSG1"
@@ -382,7 +401,14 @@ mod tests {
                 .install(|| scene.draw(&[-75., -60., -30., -10., 10., 40.], &mut pixels));
             pixels
         };
-        assert_eq!(draw(&mut raw, 1), draw(&mut prepared, 4));
+        let expected = draw(&mut raw, 1);
+        assert_eq!(expected, draw(&mut prepared, 4));
+        let first = section();
+        let other = first.repeat(2);
+        let shards = [(first.as_slice(), 2), (other.as_slice(), 4)];
+        assert!(Scene::load_shards(shards, 7).is_err());
+        let mut distributed = Scene::load_shards(shards, 6).unwrap();
+        assert_eq!(expected, draw(&mut distributed, 2));
     }
     #[test]
     fn preserves_absolute_voltage_colors_and_clamps_outliers() {
