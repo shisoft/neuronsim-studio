@@ -58,8 +58,8 @@ def run(args, name):
     print(name, f"{elapsed:.2f} s", flush=True)
 
 
-def validate(folder, name):
-    result = folder / name / "long_protocol"
+def validate(trial, name):
+    result = trial / "long_protocol"
     summary = json.loads((result / "summary.json").read_text())
     assert (summary["neurons"], summary["anatomical_contact_count"], summary["segments"]) == (
         1571, 311216, 1208096)
@@ -81,14 +81,14 @@ def validate(folder, name):
                                           "v:0", "-show_entries", "stream=nb_read_frames", "-of",
                                           "csv=p=0", result / "propagation.mp4"])
         assert int(frames) == video["frames"] == 51
-        assert not list(result.parent.rglob("voltage.f32"))
+        assert not list(trial.rglob("voltage.f32"))
     return arrays
 
 
 def compare(folder, names):
-    reference = validate(folder, names[0])
+    reference = validate(folder / names[0], names[0])
     for name in names[1:]:
-        data = validate(folder, name)
+        data = validate(folder / name, name)
         for key, a in reference.items():
             if key.endswith("_mv"):
                 np.testing.assert_allclose(data[key], a, rtol=0, atol=1e-5 if key == "segment_mv" else 1e-7)
@@ -103,6 +103,8 @@ if __name__ == "__main__":
         parser.add_argument(arg, type=lambda value: Path(value).resolve())
     parser.add_argument("--worker", type=Path, default=ROOT / "target/release/neuronsim-worker")
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--slurm-run", action="append", default=[], metavar="LAYOUT=RUN_DIR",
+                        help="Compare a Slurm run directory with a matching local trial")
     args = parser.parse_args()
     if not args.verify_only:
         args.output.mkdir(parents=True, exist_ok=False)
@@ -110,3 +112,13 @@ if __name__ == "__main__":
             run(args, name)
     compare(args.output, ["native", "hybrid", "balanced", "ranks"])
     compare(args.output, ["field", "movie"])
+    for pair in args.slurm_run:
+        layout, sep, run_dir = pair.partition("=")
+        if not sep or layout not in LAYOUTS or not run_dir:
+            parser.error("--slurm-run requires LAYOUT=RUN_DIR")
+        local = validate(args.output / layout, layout)
+        remote = validate(Path(run_dir) / "slurm/results", layout)
+        assert local.keys() == remote.keys()
+        for key, values in local.items():
+            np.testing.assert_array_equal(values, remote[key], err_msg=f"{layout} {key}")
+        print(layout, "Slurm recordings match exactly")

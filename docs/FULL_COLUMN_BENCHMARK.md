@@ -25,6 +25,24 @@ All four current runs matched exactly on soma voltage, the recorded cell's branc
 
 The fastest measured current run used 16 ranks with one solver thread each. It used 68% less wall time than the single-process run for this short workload, mainly through shorter construction and initialization. The solve times were much closer. There was one trial per layout, with no cache control or CPU pinning. The video trial happened to finish slightly sooner than the field-only trial. The construction times differed enough to mask rendering overhead, so these runs do not establish the cost of encoding. Repeat on the intended EC2 hardware with a longer protocol before changing the automatic layout.
 
+## AWS ParallelCluster results
+
+On December 26, 2026, an isolated loopback Studio server submitted four sequential jobs to the existing Ohio cluster. Each requested one 16-vCPU `r7a.4xlarge` worker. The server submitted through the normal runs API and read results from shared storage after restarting. The Slurm step used `srun --mpi=pmix`, Open MPI 5.0.9amzn1, Python 3.12.3, NEURON 9.0.1 and an isolated mpi4py 4.1.2 wheel. The test environment pointed `MPI_LIB_NRN_PATH` at `/opt/amazon/openmpi5/lib/libmpi.so`. A deployment needs the matching Python binding and MPI paths on the workers.
+
+The 16-cell pilot (job 49, 4 × 4) took 12.49 s after about 201 s of queue and cold worker startup. The remaining jobs ran on the same warm worker with the full workload described above. Elapsed times come from Studio’s batch timer and exclude queue and provisioning time.
+
+| Job | Stimulus | Ranks × threads | Construction (s) | Initialization (s) | Solve (s) | Elapsed (s) | Summed RSS (GiB) |
+|---|---|---|---:|---:|---:|---:|---:|
+| 50 | Field with video | 16 × 1 | 15.83 | 3.23 | 73.91 | 104.72 | 11.66 |
+| 51 | Current, automatic | 4 × 4 | 57.85 | 8.45 | 7.97 | 81.47 | 7.58 |
+| 52 | Current, manual | 16 × 1 | 14.43 | 2.39 | 7.89 | 30.56 | 8.53 |
+
+For the two current runs, 16 ranks reduced elapsed time by 62%. Construction accounted for about 43 s of the 51 s difference. The solve times differed by less than 0.1 s. These single trials of a short protocol do not establish the best layout for long simulations, other models or multiple nodes.
+
+All three full-column recordings matched the corresponding local trial exactly for cell IDs, sample times, soma voltages, recorded branch voltages, spike IDs and spike times. The field run produced 879 spikes. Its 1,600 × 900 MP4 decoded to 51 frames and the replay API served a partial HTTP response for a byte-range request. The comparison checks recorded traces and movie coverage, without comparing every rendered pixel.
+
+The pilot and job 50 inherited a stale v943 display label in their isolated catalog. The input path and column summary confirmed materialization 1926. The catalog now reads the summary when initializing a Minnie dataset. Jobs 51 and 52 reported v1926. Existing saved catalog overrides still take precedence.
+
 ## Reproduce
 
 Follow [the local MPI prerequisites](LOCAL_MPI.md), install ffprobe and build the release workspace. From the Studio root, point the following command at the v1926 column, Mark’s installed profile and a new output directory.
@@ -34,4 +52,13 @@ Follow [the local MPI prerequisites](LOCAL_MPI.md), install ffprobe and build th
   /path/to/NeuronSim /path/to/minnie65-v1926-column /path/to/rerun.py /tmp/new-column-trials
 ```
 
-The script launches all six trials in sequence and compares recordings. Use `--verify-only` with existing results to repeat the checks. The video test decodes all 51 frames and checks frame times and compartment coverage. This test uses the local MPI launcher. A real Slurm allocation is still required to verify the target site's MPI plugin and CPU placement.
+The script launches all six trials in sequence and compares recordings. Use `--verify-only` with existing results to repeat the checks. The video test decodes all 51 frames and checks frame times and compartment coverage.
+
+To compare existing Slurm runs with those local trials, append these options to the command above. Each directory must contain `slurm/results/long_protocol`. This check does not submit jobs.
+
+```sh
+--verify-only \
+  --slurm-run hybrid=/path/to/current-4x4 \
+  --slurm-run ranks=/path/to/current-16x1 \
+  --slurm-run movie=/path/to/field-video-16x1
+```
