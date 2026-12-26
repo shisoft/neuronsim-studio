@@ -164,6 +164,8 @@ def exercise(binary):
             parallel = {**field, "simulate": CELLS, "execution": {"mode": "auto", "total_cpus": 16}}
             expected = dict(mode="auto", nodes=1, ranks=2, threads_per_rank=1, total_cpus=2)
             assert call("/api/estimate", parallel)["layout"] == expected
+            full = {**cable, "simulate": CELLS, "execution": parallel["execution"]}
+            assert call("/api/estimate", full)["layout"] == expected
             assert call("/api/sweeps/estimate", {"experiment": parallel, "axes": {"weight": [0.01, 0.02]}})["layout"] == expected
             for request in [{"mode": "manual", "ranks": 1, "threads_per_rank": 2},
                             {"mode": "manual", "ranks": 3, "threads_per_rank": 1},

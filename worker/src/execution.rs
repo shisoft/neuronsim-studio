@@ -115,7 +115,7 @@ pub fn resolve(job: &Value) -> Result<Execution> {
                 (1, 1)
             } else if !distributed {
                 (1, if field { 1 } else { cpus })
-            } else if field {
+            } else if field || spec["full_population"] == true {
                 (cpus, 1)
             } else {
                 let t = (1..=4).rev().find(|n| cpus % n == 0).unwrap();
@@ -158,6 +158,14 @@ mod tests {
             j["model_runtime"] = json!(runtime);
             assert_eq!(layout(&j), (4, 4));
         }
+        j["experiment"]["full_population"] = json!(true);
+        assert_eq!(layout(&j), (16, 1));
+        j["execution"] = json!({"mode":"manual","ranks":4,"threads_per_rank":4});
+        assert_eq!(layout(&j), (4, 4));
+        j["execution"] = json!({"mode":"auto","total_cpus":8});
+        assert_eq!(layout(&j), (8, 1));
+        j.as_object_mut().unwrap().remove("execution");
+        j["experiment"]["full_population"] = json!(false);
         j["experiment"]["field_v_m"] = json!([1, 0, 0]);
         j["experiment"]["threads"] = json!(1);
         assert_eq!(layout(&j), (16, 1));

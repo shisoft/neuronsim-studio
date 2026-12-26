@@ -12,7 +12,7 @@ Set NEURONSIM_WORKER_LIBRARY to the absolute path to libneuronsim_worker.so if u
 
 ## Execution settings
 
-The optional top-level `execution` object controls the local launcher. With `{"mode":"auto","total_cpus":16}`, Mark's, published ModelDB and multicompartment H-H on Minnie use four ranks with four NEURON threads each. Extracellular stimulation uses 16 ranks with one thread each. The worker caps the budget at the number of selected cells. Without an explicit budget it uses the experiment thread setting, or 16 for MPI field runs because legacy field manifests force one solver thread.
+The optional top-level `execution` object controls the local launcher. With `{"mode":"auto","total_cpus":16}`, Mark's, published ModelDB and multicompartment H-H on Minnie use 16 single-threaded ranks for full populations and extracellular stimulation. For current injection on a subset they use four ranks with four NEURON threads each. Studio sets `experiment.full_population` from the selected IDs. For standalone manifests, set it to `true` when simulating all cells. The worker caps the budget at the number of selected cells. Without an explicit budget it uses the experiment thread setting, or 16 for MPI field runs because legacy field manifests force one solver thread.
 
 For an explicit layout use `{"mode":"manual","nodes":1,"ranks":2,"threads_per_rank":4,"total_cpus":8}`. Each thread needs at least one cell. Single-cell and LIF runs use one CPU. Point models, imported runtimes and archive datasets retain single-process execution. Studio uses this Rust launcher for multi-rank experiments. Single-process jobs keep their existing Python entry point. See [Slurm execution](SLURM.md#studio-mpi-jobs) for scheduler configuration.
 

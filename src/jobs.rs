@@ -425,6 +425,8 @@ impl App {
             }),
         );
         if mpi {
+            // Store the selection scope so the worker resolves the same plan as the API.
+            v["full_population"] = json!(v["simulate"].as_array().unwrap().len() == d.cells.len());
             let mut request = b.get("execution").cloned().unwrap_or_else(|| json!({}));
             if request.is_object()
                 && request["mode"] != "manual"
