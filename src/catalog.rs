@@ -40,12 +40,19 @@ pub fn init(config: &V, state: &Path) -> Result<(V, V)> {
             bail!("Unknown dataset kind {k}")
         }
         let p = std::path::absolute(s(path))?;
+        let mut revision = kinds[k][1].clone();
+        if k == "minnie"
+            && let Ok(summary) = read(p.join("column/summary.json"))
+            && let Some(version) = summary["materialization_version"].as_u64()
+        {
+            revision = json!(format!("MICrONS materialization v{version}"));
+        }
         cat["datasets"][k] = json!({
             "id": k,
             "kind": k,
             "path": p,
             "name": kinds[k][0],
-            "revision": kinds[k][1],
+            "revision": revision,
             "notes": "",
             "archived": false,
         });

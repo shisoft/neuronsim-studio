@@ -27,7 +27,8 @@ def fixture(root):
     put(data / "column/nodes.csv", "root_id,manual_cell_type,ei_class,x_um,y_um,z_um\n"
         + "".join(f"{cell},L4,E,{i},2,3\n" for i, cell in enumerate(CELLS)))
     put(data / "column/edges.csv", "pre_pt_root_id,post_pt_root_id,n_syn\n" + ",".join(CELLS) + ",3\n")
-    put(data / "column/summary.json", {"internal_directed_pairs": 1, "internal_anatomical_synapses": 3})
+    put(data / "column/summary.json", {"materialization_version": 1926,
+                                       "internal_directed_pairs": 1, "internal_anatomical_synapses": 3})
     put(data / "reconstructions/manifest.json", {"records": [{"root_id": cell} for cell in CELLS]})
     for cell in CELLS:
         put(data / f"reconstructions/swc/{cell}.swc", "1 1 0 0 0 1 -1\n2 3 0 2 3 1 1\n")
@@ -201,6 +202,7 @@ def exercise(binary):
             call(route + "studio/morphology_model.py", status=404)
             call(route + "../Cargo.toml", status=404)
             assert catalog["max_threads"] == 32 and catalog["experiment_defaults"]["minnie"]["threads"] == 16
+            assert catalog["datasets"][0]["revision"] == "MICrONS materialization v1926"
             assert catalog["example"]["experiment"]["threads"] == 16
             call("/api/sweeps", {"experiment": {**spec, "model":"hh"}, "axes":{"threads":[1,2]}}, status=400)
             call("/api/estimate", {**spec, "model":"hh", "threads":24})
