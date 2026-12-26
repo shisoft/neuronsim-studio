@@ -7,12 +7,30 @@ from typing import Protocol
 
 
 @dataclass(frozen=True)
+class ParallelRun:
+    rank: int
+    ranks: int
+    pc: object
+    gids: dict[str, int]
+    owners: dict[str, int]
+    inputs: Path
+    contacts: int
+
+
+@dataclass(frozen=True)
 class ModelRun:
     manifest: dict
     output: Path
     threads: int
     overrides: dict
     io: object  # studio.worker_io, backed by the Rust worker extension
+    parallel: ParallelRun | None = None
+
+    @property
+    def local_ids(self):
+        ctx = self.parallel
+        return tuple(root for root in self.experiment["simulate"]
+                     if ctx is None or ctx.owners[root] == ctx.rank)
 
     @property
     def experiment(self):
@@ -28,6 +46,8 @@ class ModelRun:
 
     @property
     def prepared_dataset(self):
+        if self.parallel:
+            return self.parallel.inputs
         return self.output / "_inputs"
 
     @property
@@ -39,7 +59,7 @@ class ModelRun:
         data = Path(self.manifest["data"])
         folder = {"minnie": data / "reconstructions/swc", "l23": data / "SWC_L23",
                   "cortical-archive": data / "swc"}[self.dataset_kind]
-        for cell_id in self.experiment["simulate"]:
+        for cell_id in self.local_ids:
             yield cell_id, folder / f"{cell_id}.swc"
 
     @contextmanager
@@ -67,7 +87,7 @@ class ModelRun:
         voltage = np.asarray(soma_mv)
         events = np.asarray(spike_times_ms, dtype=float)
         sources = tuple(spike_cell_ids)
-        selected = set(self.experiment["simulate"])
+        selected = set(self.local_ids)
         if len(ids) != len(selected) or set(ids) != selected:
             raise ValueError("Recording rows must cover the selected cells exactly once")
         if times.ndim != 1 or not len(times) or voltage.shape != (len(ids), len(times)):

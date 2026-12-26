@@ -61,7 +61,7 @@ def simulate(run):
     spec, runtime, overrides = run.experiment, run.runtime, run.overrides
     worker_io = run.io
     engine, source = Path(manifest["engine"]), Path(manifest["data"])
-    roots = set(spec["simulate"])
+    roots = set(run.local_ids)
     compartment_target = spec.get("compartments_per_cell")
     full_grid = spec.get("compartment_grid") == "full_d_lambda"
     temperature = spec.get("simulation_temperature_c")
@@ -169,7 +169,7 @@ def simulate(run):
     else:
         from neuronsim.cli import parse_args
 
-        inputs = output / "_inputs"
+        inputs = run.prepared_dataset
         stimulus = inputs / "stimulus.json"
         branch = inputs / "branch_roots.json"
         dt = manifest.get("dt_ms", preset.dt_ms)
@@ -199,21 +199,28 @@ def simulate(run):
             simulation.select_stimulated_cells = lambda *args: sorted(roots)
 
         def build_cells(h, pc, *args, **kwargs):
-            print("Studio stage: building", flush=True)
+            if not run.parallel or run.parallel.rank == 0:
+                print("Studio stage: building", flush=True)
             paths = [source / "reconstructions/swc" / f"{root}.swc" for root in sorted(roots)]
-            with parallel_import(paths, threads):
+            # Each MPI process imports its own trees. Never fork after MPI init.
+            with parallel_import(paths, 1 if run.parallel else threads):
                 cells = build(h, pc, *args, **kwargs)
             if spec.get("field_v_m"):
-                if int(pc.nhost()) == 1:
+                if run.parallel or int(pc.nhost()) == 1:
                     # Large extracellular solves can spend more than 20 seconds in
-                    # one step. There is no other MPI rank to wait for here.
+                    # one step. The local MPI launcher aborts on rank failure.
                     pc.timeout(0)
                 field_vectors.extend(apply_field(h, cells, spec))
             return cells
 
         simulation.build_cells = build_cells
-        simulation.run(args, recorders=worker_io.recording_types())
-    print("Studio stage: saving", flush=True)
+        if run.parallel:
+            from studio.parallel import simulate_rank
+            simulate_rank(run, args)
+        else:
+            simulation.run(args, recorders=worker_io.recording_types())
+    if not run.parallel or run.parallel.rank == 0:
+        print("Studio stage: saving", flush=True)
     if custom:
         custom.annotate(output)
     if spec.get("field_v_m"):
@@ -252,7 +259,7 @@ def simulate(run):
         summary = json.loads(summary_path.read_text())
         target = manifest["experiment"]["compartments_per_cell"]
         counts = list(compartments.values())
-        if len(counts) != len(manifest["experiment"]["simulate"]) or sum(counts) != summary["segments"]:
+        if len(counts) != len(roots) or sum(counts) != summary["segments"]:
             raise RuntimeError("Reported compartment counts differ from the solver")
         summary["discretization"] = "Odd nseg per section, with additional pairs allocated in proportion to section length"
         if "original_wrapper_discretization" in summary:

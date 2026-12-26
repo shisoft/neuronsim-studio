@@ -34,15 +34,19 @@ def run(manifest, output, threads, sweep_parent=None):
     from studio import worker_io
     engine = Path(manifest["engine"])
     sys.path[:0] = [str(engine), str(engine / "tools")]
-    spec = manifest["experiment"]
     versions = output / ".runtime.json.tmp"
     versions.write_text(json.dumps(runtime_versions(), indent=2) + "\n")
     versions.rename(output / "runtime.json")
     worker_io.allocated_threads = threads
     worker_io.native.prepare_inputs(json.dumps(manifest), output, sweep_parent, threads)
+    dispatch(manifest, output, threads, worker_io)
+
+
+def dispatch(manifest, output, threads, worker_io, parallel=None):
+    spec = manifest["experiment"]
     runtime = manifest.get("model_runtime", spec["model"])
     overrides = validate_overrides(manifest.get("model_overrides", {}), runtime)
-    run_context = ModelRun(manifest, output, threads, overrides, worker_io)
+    run_context = ModelRun(manifest, output, threads, overrides, worker_io, parallel)
     # Jobs saved before entrypoints were explicit retain their original dispatch.
     entry = manifest.get("model_entrypoint")
     if entry is None:
