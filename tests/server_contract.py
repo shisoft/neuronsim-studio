@@ -172,7 +172,8 @@ def exercise(binary):
                             {"total_cpus": 33}, {"nodes": 2}]:
                 call("/api/estimate", {**parallel, "execution": request}, status=400)
             call("/api/estimate", {**custom, "execution": {"mode": "auto"}}, status=400)
-            for invalid in [{"field_v_m": [0, 0, 0]}, {"field_v_m": [1, 2]},
+            assert call("/api/estimate", {**parallel, "field_v_m": [0, 0, 0]})["layout"] == expected
+            for invalid in [{"field_v_m": [0, 0, 1001]}, {"field_v_m": [1, 2]},
                             {"amplitude": 1}, {"stimulate": CELLS[:1]}, {"model": "lif"}]:
                 call("/api/estimate", {**field, **invalid}, status=400)
             assert "6.3 °C" in call("/api/estimate", cable)["job_name"]

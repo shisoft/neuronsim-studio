@@ -343,9 +343,6 @@ impl App {
             for component in components {
                 num(component, -1000., 1000., "Field component (V/m)")?;
             }
-            if components.iter().all(|v| v.as_f64() == Some(0.)) {
-                return bad("Enter a nonzero electric field");
-            }
             if targets != 0 || b["amplitude"].as_f64() != Some(0.) {
                 return bad("Field stimulation applies to all cells and requires zero injected current");
             }

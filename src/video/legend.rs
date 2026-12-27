@@ -176,10 +176,11 @@ impl FieldIndicator {
     pub fn new(vector: [f32; 3]) -> Result<Self> {
         let font = load_font()?;
         let strength = vector[0].hypot(vector[1]).hypot(vector[2]);
-        anyhow::ensure!(strength.is_finite() && strength > 0., "Invalid field");
+        anyhow::ensure!(strength.is_finite(), "Invalid field");
         let [x, y] = project(vector);
         let depth = 0.27f32.cos() * vector[2] - 0.27f32.sin() * vector[0];
         let build = |on: bool| {
+            let on = on && strength > 0.;
             let color = if on { [255, 207, 99] } else { [146, 164, 184] };
             let mut pixels = vec![[19; 3]; FRAME_WIDTH * FRAME_HEIGHT];
             let center = [794, 860];
@@ -210,7 +211,7 @@ impl FieldIndicator {
                 } else {
                     marker(&mut pixels, center, 3, false, color);
                 }
-            } else {
+            } else if strength > 0. {
                 let length = x.hypot(y);
                 let (u, v) = (x / length, y / length);
                 let tip = [15. * u, 15. * v];
@@ -219,11 +220,16 @@ impl FieldIndicator {
                     line(tip, [7. * u - side * v, 7. * v + side * u]);
                 }
             }
-            let status = if on { "On" } else { "Off" };
+            let text = if strength == 0. {
+                "0 V/m (Control)".to_owned()
+            } else {
+                let status = if on { "On" } else { "Off" };
+                format!("E {status} · {strength:.3} V/m")
+            };
             label(
                 &mut pixels,
                 &font,
-                &format!("E {status} · {strength:.3} V/m"),
+                &text,
                 820.,
                 866.,
                 false,

@@ -510,6 +510,11 @@ function drawFieldVector(ctx, camera, field, x, y, radius, color) {
   ctx.restore();
 }
 
+const zeroFieldLabel = "0 V/m (Control)";
+function fieldLabel(vector) {
+  return Math.hypot(...vector) === 0 ? zeroFieldLabel : vector.join(", ") + " V/m";
+}
+
 function connectFieldPreview(field) {
   const canvas = $("#field-direction");
   const output = $("#field-strength");
@@ -521,7 +526,7 @@ function connectFieldPreview(field) {
     drawFieldVector(ctx, camera, field, w / 2, h / 2, Math.min(w, h) * 0.38, "#ffcf63");
     const strength = Math.hypot(...field);
     output.textContent = !Number.isFinite(strength) ? "Enter all three components"
-      : strength === 0 ? "Enter a nonzero field" : `|E| = ${Number(strength.toPrecision(4))} V/m`;
+      : strength === 0 ? zeroFieldLabel : `|E| = ${Number(strength.toPrecision(4))} V/m`;
   }
   const resize = new ResizeObserver(() => {
     if (canvas.isConnected) draw();
@@ -548,7 +553,8 @@ function connectFieldPreview(field) {
 }
 
 function drawField(ctx, field, window, time, top, width, height) {
-  const active = time >= window.start && time < window.end;
+  const control = Math.hypot(...field) === 0;
+  const active = !control && time >= window.start && time < window.end;
   const color = active ? "#ffcf63" : "#92a4b8";
   const size = Math.min(146, width - 24, height - top - 12);
   if (size < 82) return;
@@ -564,7 +570,7 @@ function drawField(ctx, field, window, time, top, width, height) {
   ctx.textAlign = "center";
   ctx.font = "bold 12px sans-serif";
   const strength = Number(Math.hypot(...field).toPrecision(3));
-  ctx.fillText(`E ${active ? "On" : "Off"} · ${strength} V/m`, size / 2, size - 10, size - 10);
+  ctx.fillText(control ? zeroFieldLabel : `E ${active ? "On" : "Off"} · ${strength} V/m`, size / 2, size - 10, size - 10);
   ctx.restore();
 }
 
@@ -2041,7 +2047,7 @@ async function experiment(token) {
             <small id="field-help">Drag or use arrow keys to rotate</small>
           </div>
         </div>
-        <p class="notice">Uniform field across all simulated cells.</p>` : ""}
+        <p class="notice">Uniform field across all simulated cells. Set X, Y and Z to zero for a control run.</p>` : ""}
         <div ${field ? "hidden" : ""}>${picker.stimulusMarkup}</div>
       </div>`,
       button("Pick on soma map", `type="button" id="open-stimulus-map" aria-haspopup="dialog" ${field ? "hidden" : ""}`, "small"),
@@ -3540,7 +3546,7 @@ function replaySetup(run, info, summary, datasetName) {
     ...(run?.source_revision ? [["Pinned source", run.source_revision]] : []),
     ["Model runtime", recordedModel.runtime ?? run?.model_runtime],
     ["Simulation duration", number(summary?.duration_ms ?? info.duration, "ms")],
-    ["Field XYZ", stimulus.field_v_m ? stimulus.field_v_m.join(", ") + " V/m · all cells" : ""],
+    ["Field XYZ", stimulus.field_v_m ? fieldLabel(stimulus.field_v_m) + " · all cells" : ""],
     ["Stimulus neuron IDs", stimulus.field_v_m ? "" : list(target)],
     ["Current", stimulus.field_v_m ? "" : number(stimulus.amplitude_na ?? spec.amplitude, "nA")],
     ["Stimulus onset", number(stimulus.onset_ms ?? stimulus.delay_ms ?? spec.onset, "ms")],
@@ -3782,7 +3788,7 @@ async function compare(token) {
     <div class="stats"><div><strong>${fmt(x.ids.length)}</strong><span>Recorded cells</span></div>
     <div><strong>${fmt(Object.values(x.counts).reduce((sum, n) => sum + n, 0))}</strong><span>Soma spikes</span></div>
     <div><strong>${x.duration}</strong><span>Duration · ms</span></div></div>
-    <p class="notice">${x.stimulus.field_v_m ? x.stimulus.field_v_m.join(", ") + " V/m" : (x.stimulus.amplitude_na ?? "—") + " nA"} · ${x.stimulus.duration_ms ?? "—"} ms pulse · ${(x.stimulus.cells || [x.stimulus.cell_id]).length} targets</p>
+    <p class="notice">${x.stimulus.field_v_m ? fieldLabel(x.stimulus.field_v_m) : (x.stimulus.amplitude_na ?? "—") + " nA"} · ${x.stimulus.duration_ms ?? "—"} ms pulse · ${(x.stimulus.cells || [x.stimulus.cell_id]).length} targets</p>
     <a class="btn small" href="${resultUrl(id, "summary.json")}" download>Run settings</a></div>`,
       ),
     )

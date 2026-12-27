@@ -50,13 +50,14 @@ exec mpiexec -n "$ranks" "$@"
                 with urlopen(Request(base + path, body, {"Content-Type": "application/json"}), timeout=30) as r:
                     return json.load(r)
 
-            for field in (False, True):
+            for vector in (None, [60, -80, 0], [0, 0, 0]):
+                field = vector is not None
                 spec = dict(dataset="minnie", model="downloaded", simulate=CELLS,
                             stimulate=[] if field else [CELLS[9]], branches=CELLS[:2],
                             duration=3, onset=0.5, pulse=2, weight=0.001, amplitude=0 if field else 1,
                             propagation_video=field, execution={"mode": "auto", "total_cpus": 8})
                 if field:
-                    spec["field_v_m"] = [60, -80, 0]
+                    spec["field_v_m"] = vector
                 plan = api("estimate", spec)["layout"]
                 ranks, threads = (8, 1) if field else (2, 4)
                 assert (plan["ranks"], plan["threads_per_rank"]) == (ranks, threads)
@@ -88,6 +89,7 @@ exec mpiexec -n "$ranks" "$@"
                 overview = api(prefix + "overview")
                 assert overview["ids"] == sorted(CELLS) and overview["branches"] == CELLS[:2]
                 if field:
+                    assert overview["stimulus"]["field_v_m"] == vector
                     assert overview["propagation_video"]["frames"] == 31
                 print(f"Passed {ranks} × {threads} Slurm simulation and HTTP replay")
         finally:
