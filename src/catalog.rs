@@ -617,6 +617,7 @@ impl App {
         json!({
             "model": model,
             "duration": 25,
+            "simulation_temperature_c": 37.0,
             "onset": if minnie{5}else{0},
             "pulse": if minnie{10}else{1},
             "amplitude": if minnie{0.5}else{1.},

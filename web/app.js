@@ -218,6 +218,7 @@ function defaultDraft() {
   const example = exampleExperiment()?.experiment;
   if (example?.dataset === state.dataset) {
     const initial = structuredClone(example);
+    initial.simulation_temperature_c = defaults.simulation_temperature_c;
     const preferred = usableModels().find(m => m.id === defaults.model);
     if (["marks-model", "downloaded"].includes(preferred?.runtime) && initial.model !== preferred.id) {
       initial.model = preferred.id;
@@ -2100,7 +2101,7 @@ async function experiment(token) {
   if (exampleButton) exampleButton.onclick = handle(async () => {
     exampleButton.disabled = true;
     try {
-      const queued = await api("/api/runs", example.experiment);
+      const queued = await api("/api/runs", { simulation_temperature_c: null, ...example.experiment });
       state.dataset = example.experiment.dataset;
       state.activeJob = queued.id;
       fillDatasetPicker();
@@ -2368,7 +2369,6 @@ async function experiment(token) {
     spec.model = event.target.value;
     spec.field_v_m = null;
     spec.compartment_grid = null;
-    spec.simulation_temperature_c = null;
     render();
   };
   if ($("#load-recipe"))
@@ -2773,6 +2773,7 @@ async function runs(token) {
     } else if (duplicate) {
       const run = list.find((item) => item.id === duplicate);
       const copy = structuredClone(run.experiment);
+      copy.simulation_temperature_c ??= null;
       if (copy.name_source === "auto") copy.name = "";
       if (copy.execution?.mode === "auto") copy.threads = copy.execution.total_cpus ?? copy.threads;
       state.drafts[state.dataset] = copy;

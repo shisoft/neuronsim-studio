@@ -154,6 +154,7 @@ def exercise(binary):
             catalog = call("/api/catalog")
             assert all(d["model"] == mark["id"] for d in catalog["experiment_defaults"].values())
             assert catalog["example"]["experiment"]["model"] == "hh"
+            assert all(d["simulation_temperature_c"] == 37 for d in catalog["experiment_defaults"].values())
             call("/api/catalog/models/" + mark["id"], {"archived": True})
             assert call("/api/catalog")["experiment_defaults"]["minnie"]["model"] == fallback
             call("/api/catalog/models/" + mark["id"], {"archived": False})
@@ -236,6 +237,12 @@ def exercise(binary):
             assert retry["retry_of"] == a and retry["sweep"]["attempt"] == 2
             call(run + "/retry", {}, status=400)
             assert {r["id"] for r in call("/api/runs")} == {a, b, retry["id"]}
+            assert "simulation_temperature_c" not in manifest["experiment"]  # LIF
+            for values, expected in [({}, 37), ({"simulation_temperature_c": None}, None),
+                                     ({"simulation_temperature_c": 0}, 0)]:
+                trial = call("/api/runs", {**spec, "model": mark["id"], **values}, status=201)
+                saved = json.loads((state / trial["id"] / "manifest.json").read_text())
+                assert saved["experiment"].get("simulation_temperature_c") == expected
             cable_run = call("/api/runs", cable, status=201)
             cable_manifest = json.loads((state / cable_run["id"] / "manifest.json").read_text())
             assert cable_manifest["experiment"]["compartment_grid"] == "full_d_lambda"

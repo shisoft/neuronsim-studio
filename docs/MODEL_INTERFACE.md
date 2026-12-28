@@ -4,7 +4,7 @@ The [HTML model interface guide](MODEL_INTERFACE.html) documents the implemented
 
 ## Experiment controls
 
-Built-in multicompartment runtimes expose **Compartment grid** and **Simulation temperature (°C)**. Keep the model defaults unless reproducing a reference or testing sensitivity. **Full d_lambda (100 Hz)** uses the cable properties of each section and the unreduced `d_lambda = 0.01` grid. It replaces, rather than combines with, **Target compartments per cell**. The solver records the effective temperature and, for a full grid, the realized counts per section. This is a global NEURON temperature; it does not override temperatures that a mechanism defines independently.
+Built-in multicompartment runtimes expose **Compartment grid** and **Simulation temperature (°C)**. New experiments with temperature support start at 37 °C. Clear the field to use the model preset. For API submissions, omitting `simulation_temperature_c` uses 37 °C and sending `null` selects the model preset. **Full d_lambda (100 Hz)** uses the cable properties of each section and the unreduced `d_lambda = 0.01` grid. It replaces, rather than combines with, **Target compartments per cell**. The solver records the effective temperature and, for a full grid, the realized counts per section. This is a global NEURON temperature; it does not override temperatures that a mechanism defines independently.
 
 The single-compartment Hodgkin–Huxley runtime exposes temperature only. LIF and imported model packages do not get generic settings their runtimes do not implement.
 

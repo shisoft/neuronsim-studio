@@ -296,7 +296,13 @@ impl App {
         }
         let cable = self.runtime(runtime)["entrypoint"] == "studio/morphology_model.py";
         let grid = b.get("compartment_grid").and_then(V::as_str).unwrap_or("model_default");
-        let temperature = &b["simulation_temperature_c"];
+        let defaults = self.defaults(s(&entry["kind"]));
+        // An explicit null requests the model preset, including for legacy duplicates.
+        let temperature = if (cable || runtime == "hh") && b.get("simulation_temperature_c").is_none() {
+            &defaults["simulation_temperature_c"]
+        } else {
+            &b["simulation_temperature_c"]
+        };
         if (!b["compartment_grid"].is_null() && !b["compartment_grid"].is_string())
             || !matches!(grid, "model_default" | "full_d_lambda")
         {
@@ -329,7 +335,6 @@ impl App {
         } else {
             v["compartments_per_cell"] = V::Null
         }
-        let defaults = self.defaults(s(&entry["kind"]));
         let duration = num(&b["duration"], 1., 1000., "Duration")?;
         if (duration * 10. - (duration * 10.).round()).abs() > 1e-9 {
             return bad("Duration must align with the 0.1 ms recording grid");
@@ -477,7 +482,9 @@ impl App {
             if grid == "full_d_lambda" {
                 changes.push("full d_lambda grid".into());
             }
-            if let Some(value) = v["simulation_temperature_c"].as_f64() {
+            if let Some(value) = v["simulation_temperature_c"].as_f64()
+                && Some(value) != defaults["simulation_temperature_c"].as_f64()
+            {
                 changes.push(format!("{value} °C"));
             }
             if !target.is_null() {
