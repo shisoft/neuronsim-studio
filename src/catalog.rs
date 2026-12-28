@@ -155,6 +155,10 @@ pub fn init(config: &V, state: &Path) -> Result<(V, V)> {
         });
         runtimes[k] = V::Object(runtime);
     }
+    // The original local Mark profile predates the marks-model runtime ID.
+    if is_mark_profile(&runtimes["downloaded"]) {
+        cat["models"]["downloaded"]["name"] = json!("Mark’s Multicompartment Cortical Neuron Model");
+    }
     if state.join("catalog.json").is_file() {
         let disk = read(state.join("catalog.json"))?;
         runtimes = overlay(runtimes, &disk["imports"]);
@@ -164,6 +168,10 @@ pub fn init(config: &V, state: &Path) -> Result<(V, V)> {
     }
     Ok((cat, runtimes))
 }
+fn is_mark_profile(runtime: &V) -> bool {
+    Path::new(s(&runtime["profile"])).ends_with("mech-20261122/rerun.py")
+}
+
 fn sorted(dir: &Path) -> Vec<PathBuf> {
     let mut paths: Vec<_> = fs::read_dir(dir)
         .into_iter()
@@ -586,11 +594,23 @@ impl App {
     }
     pub fn defaults(&self, kind: &str) -> V {
         let cat = self.catalog.lock().unwrap();
-        let model = cat["models"]
+        // Mark's profile is registered as marks-model on AWS and downloaded locally.
+        // Preserve catalog order among revisions and for the fallback.
+        let local_mark = is_mark_profile(&self.runtime("downloaded"));
+        let mut choices: Vec<_> = cat["models"]
             .as_object()
             .unwrap()
             .iter()
-            .find(|(_, v)| v["archived"] != true && self.available(s(&v["runtime"])))
+            .filter(|(_, v)| v["archived"] != true)
+            .collect();
+        choices.sort_by_key(|(_, v)| match s(&v["runtime"]) {
+            "marks-model" => 0,
+            "downloaded" if local_mark => 1,
+            _ => 2,
+        });
+        let model = choices
+            .into_iter()
+            .find(|(_, v)| self.available(s(&v["runtime"])))
             .map(|(k, _)| k.as_str())
             .unwrap_or("");
         let minnie = kind == "minnie";

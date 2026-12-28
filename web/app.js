@@ -215,9 +215,18 @@ function exampleExperiment() {
 }
 
 function defaultDraft() {
+  const defaults = state.catalog.experiment_defaults[data().kind];
   const example = exampleExperiment()?.experiment;
-  if (example?.dataset === state.dataset)
-    return structuredClone(example);
+  if (example?.dataset === state.dataset) {
+    const initial = structuredClone(example);
+    const preferred = usableModels().find(m => m.id === defaults.model);
+    if (["marks-model", "downloaded"].includes(preferred?.runtime) && initial.model !== preferred.id) {
+      initial.model = preferred.id;
+      initial.threads = defaults.threads;
+      initial.name = "";
+    }
+    return initial;
+  }
   const minnie = data().kind === "minnie";
   const roots = data()
     .cells.filter((cell) => cell.eligible)
@@ -228,7 +237,7 @@ function defaultDraft() {
     ) ?? roots[0];
   const targets = first ? [first] : [];
   return {
-    ...state.catalog.experiment_defaults[data().kind],
+    ...defaults,
     dataset: state.dataset,
     simulate: roots,
     stimulate: targets,
@@ -1911,7 +1920,7 @@ async function experiment(token) {
     deepLink.delete("stimulus");
   }
   if (!inventory.some((model) => model.id === spec.model))
-    spec.model = inventory[0].id;
+    spec.model = state.catalog.experiment_defaults[data().kind].model || inventory[0].id;
   const model = inventory.find((entry) => entry.id === spec.model);
   const cableSettings = Boolean(model.cable_settings);
   const temperatureSupported = Boolean(model.simulation_temperature);

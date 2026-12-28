@@ -148,8 +148,15 @@ def exercise(binary):
             assert call("/api/estimate", spec)["outgoing_cut"] == 3
             call("/api/estimate", spec, headers={"Origin": "https://different.example"}, status=403)
             call("/api/estimate", {**spec, "threads": 2}, status=400)
-            call("/api/catalog/models", {"runtime": "marks-model", "name": "Mark", "revision": "1"}, status=201)
+            fallback = call("/api/catalog")["experiment_defaults"]["minnie"]["model"]
+            mark = call("/api/catalog/models", {"runtime": "marks-model", "name": "Mark", "revision": "1"}, status=201)
             catalog = call("/api/catalog")
+            assert all(d["model"] == mark["id"] for d in catalog["experiment_defaults"].values())
+            assert catalog["example"]["experiment"]["model"] == "hh"
+            call("/api/catalog/models/" + mark["id"], {"archived": True})
+            assert call("/api/catalog")["experiment_defaults"]["minnie"]["model"] == fallback
+            call("/api/catalog/models/" + mark["id"], {"archived": False})
+            assert call("/api/catalog")["experiment_defaults"]["minnie"]["model"] == mark["id"]
             by_runtime = {m["runtime"]: m for m in catalog["models"]}
             assert by_runtime["published"]["cable_settings"] and by_runtime["published"]["simulation_temperature"]
             assert by_runtime["hh"]["simulation_temperature"] and not by_runtime["hh"]["cable_settings"]
