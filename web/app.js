@@ -8,13 +8,12 @@ const familiar = [
   "864691135561619681",
 ];
 const deepLink = new URLSearchParams(location.search);
-const initialDataset = deepLink.get("dataset") || "minnie";
 const initialReplayTime = Number(deepLink.get("t"));
 const state = {
   catalog: null,
   datasets: {},
-  dataset: initialDataset,
-  selected: { [initialDataset]: deepLink.get("cell") },
+  dataset: null,
+  selected: {},
   replayId: deepLink.get("run"),
   activeJob: deepLink.get("job"),
   catalogEdit: deepLink.get("model"),
@@ -4507,8 +4506,16 @@ $("#compute-details").onclick = () => {
 (async () => {
   try {
     state.catalog = await api("/api/catalog");
-    if (!state.catalog.datasets.some((d) => d.id === state.dataset))
-      state.dataset = state.catalog.datasets[0].id;
+    const { datasets, default_dataset } = state.catalog;
+    const active = datasets.filter(d => !d.archived && !d.hidden);
+    // Explicit links may still open historical recordings on archived datasets.
+    const initial = datasets.find(d => d.id === deepLink.get("dataset"))
+      ?? active.find(d => d.id === default_dataset)
+      ?? active.find(d => d.id === "minnie")
+      ?? active[0] ?? datasets[0];
+    if (!initial) throw Error("No datasets are registered.");
+    state.dataset = initial.id;
+    state.selected[initial.id] = deepLink.get("cell");
     fillDatasetPicker();
     showComputeStatus(state.catalog);
     if (state.catalog.scheduler === "slurm") computeTimer = setTimeout(refreshComputeStatus, 10000);

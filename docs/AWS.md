@@ -84,6 +84,7 @@ Create `/etc/neuronsim-executor.json` with the configuration below. Replace the 
   "engine": "/srv/neuronsim/code/NeuronSim",
   "data": {"minnie": "/srv/neuronsim/datasets/minnie"},
   "dataset_roots": ["/srv/neuronsim/datasets"],
+  "default_dataset": "minnie",
   "state": "/srv/neuronsim/runs",
   "scheduler": "slurm",
   "slurm_namespace": "neuronsim-test-01",
@@ -95,6 +96,8 @@ Create `/etc/neuronsim-executor.json` with the configuration below. Replace the 
   "public_hosts": ["studio.example.org"]
 }
 ```
+
+Set `default_dataset` to the active dataset ID from `/api/catalog` that Studio should open on a fresh visit. A link with an explicit `dataset` still opens that dataset. If the default is missing, archived or hidden, Studio prefers the active `minnie` dataset, then the first active entry.
 
 Build the server on the executor head with a current stable Rust toolchain. Cargo writes build artifacts to local storage because the shared code mount is read-only. The service reads `web/` and launches worker scripts from its Studio working directory.
 

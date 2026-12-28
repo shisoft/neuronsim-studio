@@ -660,6 +660,7 @@ impl App {
             self.compute_status(false)?,
             &json!({
                 "datasets": datasets,
+                "default_dataset": self.config["default_dataset"].as_str(),
                 "models": cat["models"],
                 "references": self.refs().into_iter().map(|(e,_)|e).collect::<Vec<_>>(),
                 "max_threads": self.max_threads(),

@@ -101,6 +101,7 @@ def exercise(binary):
         put(launcher.parent / "cell_no_field.py", "")
         put(launcher.parent / "mechanisms/x86_64/libnrnmech.so", "")
         put(settings, {"engine": str(engine), "state": str(state), "data": {"minnie": str(data)},
+            "default_dataset": "minnie",
             "runtime_image":"local/studio@sha256:"+"1"*64,
             "model_runtimes": {"example": {"entrypoint": str(launcher)},
                                "legacy-python": {"launcher": str(launcher), "interface": "python-v1"},
@@ -213,6 +214,7 @@ def exercise(binary):
             call(route + "studio/morphology_model.py", status=404)
             call(route + "../Cargo.toml", status=404)
             assert catalog["max_threads"] == 32 and catalog["experiment_defaults"]["minnie"]["threads"] == 16
+            assert catalog["default_dataset"] == "minnie"
             assert catalog["datasets"][0]["revision"] == "MICrONS materialization v1926"
             assert catalog["example"]["experiment"]["threads"] == 16
             call("/api/sweeps", {"experiment": {**spec, "model":"hh"}, "axes":{"threads":[1,2]}}, status=400)
