@@ -1185,7 +1185,9 @@ impl App {
             "recordings.npz" | "branch_recordings.npz" | "summary.json" | "propagation.mp4" => {
                 Ok(Reply::File(folder.join(op), op != "propagation.mp4"))
             }
-            "overview" | "trace" | "frames" | "geometry" => self.replay(folder, op, q),
+            "overview" | "trace" | "frames" | "geometry" | "soma_voltage.csv" => {
+                self.replay(folder, op, q)
+            }
             _ => missing("Resource unavailable"),
         }
     }

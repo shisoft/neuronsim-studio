@@ -1,4 +1,5 @@
 """Run against a built Studio binary; uses temporary state and simulated Slurm commands."""
+import csv
 import json
 from package_contract import archive, SPEC
 import os
@@ -248,7 +249,16 @@ def exercise(binary):
             assert pinned["model_entrypoint"] == pinned["package"]["entrypoint"]
             assert pinned["package"]["mechanism_digest"] and len(pinned["package"]["revision"]) == 64
             assert not (state/"mechanism-cache").exists()
-            assert call("/api/runs/ref/overview")["ids"] == CELLS
+            with urlopen(origin + "/api/runs/ref/soma_voltage.csv?cell=" + CELLS[0]) as response:
+                assert response.headers.get_content_type() == "text/csv"
+                assert response.headers.get_filename() == "soma_voltage.csv"
+                rows = list(csv.reader(response.read().decode().splitlines()))
+            assert rows[0] == ["time_ms", *(f"soma_{cell}_mV" for cell in CELLS)]
+            assert [list(map(float, row)) for row in rows[1:]] == [
+                [0, -65, -63], [.1, 10, -64], [.2, -70, -65]]
+            assert not (folder / "soma_voltage.csv").exists()
+            overview = call("/api/runs/ref/overview")
+            assert overview["ids"] == CELLS and overview["soma_csv"]
             trace = call("/api/runs/ref/trace?cell=" + CELLS[0])
             assert trace["v"] == [-65, 10, -70] and trace["spikes"] == [.1]
             frames = call("/api/runs/ref/frames?count=2&t=0.1&cell=" + CELLS[0])

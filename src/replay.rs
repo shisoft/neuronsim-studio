@@ -87,6 +87,40 @@ impl Recording {
             branches,
         })
     }
+    // Reuse the unrounded NPZ data. Produce the next batch only when the client
+    // reads it, without holding the replay cache lock or saving a second file.
+    pub fn soma_csv(self: Arc<Self>) -> Body {
+        let stream = futures_util::stream::try_unfold((self, 0), |(r, start)| async move {
+            if start == r.t.len() {
+                return Ok::<_, anyhow::Error>(None);
+            }
+            tokio::task::spawn_blocking(move || {
+                let rows = (16_384 / (r.ids.len() + 1)).max(1);
+                let end = (start + rows).min(r.t.len());
+                let mut bytes = Vec::new();
+                if start == 0 {
+                    let mut header = csv::Writer::from_writer(&mut bytes);
+                    header.write_field("time_ms")?;
+                    for id in &r.ids {
+                        header.write_field(format!("soma_{id}_mV"))?;
+                    }
+                    header.write_record(None::<&[u8]>)?;
+                    header.flush()?;
+                }
+                for j in start..end {
+                    write!(bytes, "{}", r.t[j])?;
+                    for i in 0..r.ids.len() {
+                        write!(bytes, ",{}", r.v.at(i, j)?)?;
+                    }
+                    writeln!(bytes)?;
+                }
+                Ok(Some((bytes, (r, end))))
+            })
+            .await?
+        });
+        Body::from_stream(stream)
+    }
+
     fn response(&self, folder: &Path, op: &str, q: &Query) -> Result<V> {
         let root = q.get("cell").map(String::as_str).unwrap_or("");
         let rows = self.geometry["rows"]
@@ -107,6 +141,7 @@ impl Recording {
                     .collect();
                 Ok(json!({
                     "ids": self.ids,
+                    "soma_csv": true,
                     "duration": self.t.last(),
                     "samples": self.t.len(),
                     "stimulus": self.summary.get("stimulus").cloned().unwrap_or(json!({})),
@@ -240,6 +275,9 @@ impl App {
         };
         cache.push_front((folder.clone(), r.clone()));
         drop(cache);
+        if op == "soma_voltage.csv" {
+            return Ok(Reply::SomaCsv(r));
+        }
         ok(r.response(&folder, op, q)?)
     }
 }

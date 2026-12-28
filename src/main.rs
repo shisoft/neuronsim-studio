@@ -91,6 +91,7 @@ fn overlay(mut a: V, b: &V) -> V {
     a
 }
 enum Reply {
+    SomaCsv(Arc<replay::Recording>),
     Json(V, u16),
     File(PathBuf, bool),
 }
@@ -237,6 +238,18 @@ async fn handle(
                 .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
             r
         }
+        Ok(Ok(Reply::SomaCsv(recording))) => (
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"soma_voltage.csv\"",
+                ),
+                (header::CACHE_CONTROL, "private, no-store"),
+            ],
+            recording.soma_csv(),
+        )
+            .into_response(),
         Ok(Ok(Reply::File(path, download))) => {
             let name = path
                 .file_name()

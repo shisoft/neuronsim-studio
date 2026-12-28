@@ -3633,8 +3633,8 @@ async function replay(token) {
   const video = info.propagation_video;
   const stimulus = stimulusWindow(info, run?.experiment);
   const stimulusDescription = stimulus ? 'aria-describedby="stimulus-window-caption"' : "";
-  const link = (file, label) =>
-    `<a class="btn small" href="${resultUrl(id, file)}" download>${label}</a>`;
+  const link = (file, label, title = "") =>
+    `<a class="btn small" href="${resultUrl(id, file)}" download${title ? ` title="${esc(title)}"` : ""}>${label}</a>`;
   page.innerHTML =
     header(
       "Replay",
@@ -3679,7 +3679,9 @@ async function replay(token) {
       <div class="kicker">Selected cell</div><div class="mono meta-id">${root}</div>
       <div class="pillrow"><span class="pill ${trace.recorded ? "ok" : "warn"}">${trace.recorded ? "Soma recorded" : "Soma unavailable"}</span></div>
       <p class="notice">${trace.recorded ? `${fmt(trace.spikes.length)} recorded spikes · ${fmt(info.samples)} time samples` : "This cell has no voltage trace in the selected run."}</p>
-      <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}${link("summary.json", "Summary JSON")}
+      <div class="actions" style="margin-top:12px">${link("recordings.npz", "Soma NPZ")}
+      ${info.soma_csv ? link("soma_voltage.csv", "Soma CSV", "Membrane potential of every recorded soma (mV) at every sample (ms)") : ""}
+      ${link("summary.json", "Summary JSON")}
       ${info.branches.length ? link("branch_recordings.npz", "Cell skeleton recording (NPZ)") : ""}
       ${video ? link("propagation.mp4", "Download MP4") : ""}
       ${state.runList.some((job) => job.id === id) ? link("manifest.json", "Experiment manifest") : ""}</div></div>`,

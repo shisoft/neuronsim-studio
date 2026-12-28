@@ -13,7 +13,7 @@ NeuronSim Studio is a web workspace for exploring reconstructed neurons and runn
 - **Runs** shows the scheduler state, progress, logs, results, and cancellation. Duplicating a run creates a new attempt with editable inputs.
   Sweeps group their runs in one place. Retry an unsuccessful combination or open two completed combinations in **Compare**. Each job log includes downloadable input provenance and, once captured, worker runtime versions. Progress shows worker startup, input preparation, cell building, simulation, and recording publication.
   Completed jobs show wall-clock execution time separately from simulated time. Wall time excludes queueing. An approximate value on a historical run comes from its log timestamps.
-- **Replay** synchronizes 3D morphology, spike rasters, and recorded voltage traces on one time cursor. Click a spike to jump to its cell and time.
+- **Replay** synchronizes 3D morphology, spike rasters, and recorded voltage traces on one time cursor. Click a spike to jump to its cell and time. **Soma CSV** beside **Soma NPZ** exports the entire saved recording on demand. Each row contains `time_ms` and one membrane potential column (`soma_<cell ID>_mV`) per recorded soma in NPZ order. Selection and zoom do not limit the export. No rerun is required.
   The Soma map colors each recorded cell by voltage and marks spikes from the last simulated millisecond.
 - **Compare** aligns saved recordings and shows the settings that differ. Rank cells by connectivity, response latency, spike count, or changes between runs.
 
