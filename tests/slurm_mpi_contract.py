@@ -81,7 +81,8 @@ exec mpiexec -n "$ranks" "$@"
                 with (attempt / "slurm.out").open("w") as log:
                     subprocess.run(["bash", *args[script:]], cwd=attempt, env=allocation,
                                    stdout=log, check=True, timeout=120)
-                put(scheduler, "COMPLETED|None\n")
+                # Exercise recovery for MPI output when Slurm no longer has the job.
+                put(scheduler, "" if vector == [0, 0, 0] else "COMPLETED|None\n")
                 result = api(prefix + "status")
                 assert result["state"] == "COMPLETED" and result["elapsed_seconds"] > 0, result
                 assert "Studio stage: aggregating" in api(prefix + "logs")["log"]

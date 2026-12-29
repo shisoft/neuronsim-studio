@@ -5,6 +5,7 @@ from collections import deque
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -102,6 +103,33 @@ def submit(options, runner_args):
     return job
 
 
+def published_recording(run, job):
+    # The batch script writes elapsed time last and atomically renames .work/results.
+    # Only trust the final directory of this exact, namespace-checked attempt.
+    from zipfile import BadZipFile, ZipFile
+
+    if job.get("attempt") != str(run):
+        return False
+    results = run / "results"
+    protocol = results / "long_protocol"
+    try:
+        timing = results / "timing.json"
+        if not timing.exists():  # single-process jobs store elapsed time in execution.json
+            timing = results / "execution.json"
+        elapsed = json.loads(timing.read_text())["elapsed_seconds"]
+        if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
+            return False
+        summary = json.loads((protocol / "summary.json").read_text())
+        if not isinstance(summary, dict) or not summary:
+            return False
+        # Inspect the archive directory without inflating potentially large matrices.
+        with ZipFile(protocol / "recordings.npz") as archive:
+            names = {f.filename for f in archive.infolist() if f.file_size}
+        return {"time_ms.npy", "soma_mv.npy"} <= names and bool({"root_ids.npy", "cell_ids.npy"} & names)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, BadZipFile):
+        return False
+
+
 def status(run, job):
     job_id = job["job_id"]
     queue = slurm("squeue", "--noheader", f"--jobs={job_id}", "--format=%T|%r", check=False)
@@ -115,17 +143,23 @@ def status(run, job):
             result = {"slurm_state": fields["JobState"], "reason": fields.get("Reason"),
                       "exit_code": fields.get("ExitCode"), "source": "scontrol"}
         else:
-            accounting = slurm(
-                "sacct", "--allocations", "--noheader", "--parsable2", f"--jobs={job_id}",
-                "--format=JobIDRaw,State%64,ExitCode", check=False,
-            )
+            try:
+                accounting = slurm(
+                    "sacct", "--allocations", "--noheader", "--parsable2", f"--jobs={job_id}",
+                    "--format=JobIDRaw,State%64,ExitCode", check=False,
+                )
+            except FileNotFoundError:
+                accounting = None
             result = {"slurm_state": "UNKNOWN", "source": None}
-            if accounting.returncode == 0:
+            if accounting is not None and accounting.returncode == 0:
                 for line in accounting.stdout.splitlines():
                     row = line.split("|")
                     if len(row) == 3 and row[0] == job_id:
                         result = {"slurm_state": row[1], "exit_code": row[2], "source": "sacct"}
                         break
+    if result["slurm_state"] == "UNKNOWN" and published_recording(run, job):
+        result = {"slurm_state": "COMPLETED", "source": "publication",
+                  "reason": "Recovered from published recordings after Slurm history became unavailable"}
     return {**job, **result, "results_ready": (run / "results").is_dir()}
 
 

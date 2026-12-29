@@ -103,7 +103,7 @@ The backend owns the job credentials and maps each Studio run ID to a server-own
 | UI action | Backend behavior |
 | --- | --- |
 | Launch | Create an attempt once and call `submit`. Save the submitted manifest before scheduling. |
-| Status | Poll `status`, which looks in the queue, controller, then job accounting if available. Persist terminal states in the attempt’s `state.json`. Show the Slurm reason and retain an unknown state while scheduler information is unavailable. |
+| Status | Poll `status`, which looks in the queue, controller, then job accounting if available. Persist terminal states in the attempt’s `state.json`. If Slurm history is unavailable, recover completion only from the matching attempt’s atomically published results with timing, summary and soma recording arrays. Partial attempts remain unknown. |
 | Logs and progress | Read the managed log files or use `logs` for recent text. Show solver progress separately from scheduler state. |
 | Cancel | Authorize the attempt, then call `cancel`. Refresh status to confirm the outcome. |
 | Retry or duplicate | Use a new attempt directory. If the submission response is lost, reconcile `submission.json` with Slurm before allowing another launch. |

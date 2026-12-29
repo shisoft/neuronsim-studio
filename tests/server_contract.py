@@ -77,6 +77,8 @@ def fake_slurm(root):
     commands = {
         "sinfo": """case "$*" in *--Node*) echo 'n1|neuronsim|up|idle~|0/16/0/16|128000|0|none';;
             *) echo 'up|idle~';; esac""",
+        "scontrol": "exit 1",
+        "sacct": "exit 1",
         "sbatch": """echo '1234'""",
         "squeue": """cat "$SCHEDULER_STATE" """,
         "scancel": """echo 'CANCELLED|None' > "$SCHEDULER_STATE" """,
@@ -265,6 +267,28 @@ def exercise(binary):
             assert pinned["model_entrypoint"] == pinned["package"]["entrypoint"]
             assert pinned["package"]["mechanism_digest"] and len(pinned["package"]["revision"]) == 64
             assert not (state/"mechanism-cache").exists()
+
+            # A completed job can age out before the browser ever polls it.
+            for job, timing in [(cable_run, "execution.json"), (submitted, "timing.json")]:
+                base = state / job["id"]
+                status = "/api/runs/" + job["id"] + "/status"
+                results = base / "slurm/results"
+                replay_fixture(results / "long_protocol")
+                put(scheduler_state, "")
+                assert call(status)["state"] == "UNKNOWN"
+                put(results / timing, {"elapsed_seconds": 45.25})
+                put(scheduler_state, "RUNNING|None\n")
+                assert call(status)["state"] == "RUNNING"
+                put(scheduler_state, "")
+                recovered = call(status)
+                assert recovered["state"] == "COMPLETED" and recovered["job_id"] == "1234"
+                assert json.loads((base / "state.json").read_text())["state"] == "COMPLETED"
+                assert call("/api/runs/" + job["id"] + "/overview")["ids"] == CELLS
+            failed = state / imported_run["id"] / "slurm/results"
+            replay_fixture(failed / "long_protocol")
+            put(failed / "execution.json", {"elapsed_seconds": 12})
+            put(scheduler_state, "FAILED|NonZeroExitCode\n")
+            assert call("/api/runs/" + imported_run["id"] + "/status")["state"] == "FAILED"
             with urlopen(origin + "/api/runs/ref/soma_voltage.csv?cell=" + CELLS[0]) as response:
                 assert response.headers.get_content_type() == "text/csv"
                 assert response.headers.get_filename() == "soma_voltage.csv"
