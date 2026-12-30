@@ -3621,7 +3621,16 @@ function replaySetup(run, info, summary, datasetName) {
   ]) + section(summary?.point_model_parameters ? "Model parameters" : "Model overrides", overrides);
 }
 
+function showReplayLoading() {
+  page.innerHTML = `<div class="replay-loading" role="status" aria-atomic="true">
+    <strong>Loading replay…</strong>
+    <span id="replay-loading-stage">Loading dataset</span>
+  </div>`;
+}
+
 async function replay(token) {
+  const stage = $("#replay-loading-stage");
+  if (stage) stage.textContent = "Finding recordings";
   await listRuns();
   if (token !== epoch) return;
   const choices = runsFor();
@@ -3644,6 +3653,7 @@ async function replay(token) {
       choices[0].id;
   }
   const id = state.replayId;
+  if (stage) stage.textContent = "Loading recording overview";
   const info = await api(resultUrl(id, "overview"));
   if (token !== epoch) return;
   if (!info.ids.includes(selected()) && state.replaySeen !== id) {
@@ -3651,6 +3661,7 @@ async function replay(token) {
   }
   state.replaySeen = id;
   const root = selected();
+  if (stage) stage.textContent = "Preparing the soma map and voltage trace";
   const [detail, trace, probePoints] = await Promise.all([
     api(cellUrl(root)),
     api(resultUrl(id, "trace") + "?cell=" + root + "&full=1"),
@@ -4408,8 +4419,12 @@ async function render() {
     const views = { catalog, explore, experiment, runs, replay, compare };
     const part = location.hash.slice(1);
     const current = Object.hasOwn(views, part) ? part : "explore";
-    if (current !== "catalog" && current !== "runs") await loadDataset();
-    if (token !== epoch) return;
+    if (current === "replay" &&
+        (state.view !== "replay" || !$("#replay-run") || state.replaySeen !== state.replayId ||
+         page.dataset.replayDataset !== state.dataset)) {
+      showReplayLoading();
+      page.dataset.replayDataset = state.dataset;
+    }
     const mapWorkspace = current === "explore" || current === "replay";
     if (
       state.view !== current &&
@@ -4428,6 +4443,8 @@ async function render() {
       if (active) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     });
+    if (current !== "catalog" && current !== "runs") await loadDataset();
+    if (token !== epoch) return;
     await views[current](token);
   } catch (error) {
     if (token === epoch)
@@ -4535,6 +4552,7 @@ $("#compute-details").onclick = () => {
 
 (async () => {
   try {
+    if (location.hash === "#replay") showReplayLoading();
     state.catalog = await api("/api/catalog");
     const { datasets, default_dataset } = state.catalog;
     const active = datasets.filter(d => !d.archived && !d.hidden);
