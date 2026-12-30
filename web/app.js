@@ -2489,7 +2489,7 @@ function jobPhase(log, job) {
       const latest = new Map();
       for (const [, rank, built] of log.matchAll(/Rank (\d+): Building cells (\d+)\//g))
         latest.set(rank, Number(built));
-      const total = job?.experiment?.simulate?.length;
+      const total = job?.cell_count ?? job?.experiment?.simulate?.length;
       if (total && latest.size === job.experiment.layout?.ranks) {
         const done = [...latest.values()].reduce((a, b) => a + b, 0);
         return measuredProgress(`Building cells · ${fmt(done)} / ${fmt(total)}`, String(done), String(total));
@@ -2613,7 +2613,7 @@ function runRows(list, selectedId) {
   const row = (run) => `<div class="job${run.id === selectedId ? " is-selected" : ""}"><div><strong class="job-name">${esc(run.sweep ? sweepValues(run.sweep.values) : run.experiment.name || run.model_name || modelLabel(run.experiment.model))}</strong>
     ${runCreatedAt(run.created)}
     ${run.sweep ? `<small>Combination ${run.sweep.variant} of ${run.sweep.total} · Attempt ${run.sweep.attempt}${run.latest_attempt ? "" : " · Previous attempt"}</small>` : ""}
-    <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.experiment.simulate.length} cells · ${run.experiment.duration} ms simulated${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}${wallTime(run) ? ` · ${esc(wallTime(run))}` : ""}</small>
+    <small>${run.experiment.name ? esc(run.model_name || modelLabel(run.experiment.model)) + " · " : ""}${run.id.slice(0, 8)} · ${run.cell_count ?? run.experiment.simulate.length} cells · ${run.experiment.duration} ms simulated${run.job_id ? ` · Slurm #${esc(run.job_id)}` : ""}${wallTime(run) ? ` · ${esc(wallTime(run))}` : ""}</small>
     ${run.experiment.compartments_per_cell ? `<small>${fmt(run.experiment.compartments_per_cell)} compartments/cell requested${run.compartment_counts ? ` · ${esc(compartmentUsage(run))}` : ""}</small>` : ""}</div>
     ${statePill(run)}<div class="actions">${button("Logs", `data-logs="${run.id}" aria-pressed="${run.id === selectedId}" aria-controls="run-log-pane"`, "small")}
     ${button("Duplicate", `data-duplicate="${run.id}"`, "small")}
@@ -2671,9 +2671,22 @@ function connectJobLog() {
   };
 }
 
+const runSummaryUrl = "/api/runs?summary=1";
+let summaryTime = 0;
+
 async function runs(token) {
-  await listRuns();
-  if (token !== epoch) return;
+  const caption = state.catalog.datasets.find(d => d.id === state.dataset)?.name ?? state.dataset;
+  // Paint cached rows immediately, except when a newly submitted job is missing.
+  const cached = state.runList.some(r => r.experiment.dataset === state.dataset &&
+    (!state.activeJob || r.id === state.activeJob));
+  if (!cached) {
+    page.innerHTML = header("Runs", caption) +
+      panel("Experiments", '<div class="empty" role="status">Loading experiments…</div>');
+    const rows = await api(runSummaryUrl);
+    if (token !== epoch) return;
+    state.runList = rows;
+    summaryTime = Date.now();
+  }
   const reference = state.catalog.references.filter(
     (run) => run.dataset === state.dataset,
   );
@@ -2689,7 +2702,7 @@ async function runs(token) {
   page.innerHTML =
     header(
       "Runs",
-      `${data().name} · ${state.catalog.scheduler === "slurm" ? "Slurm scheduler" : "Local scheduler"}`,
+      `${caption} · ${state.catalog.scheduler === "slurm" ? "Slurm scheduler" : "Local scheduler"}`,
       button("New experiment", 'id="new-run"', "primary"),
     ) +
     `<div class="stack"><div class="runs-workspace">
@@ -2775,7 +2788,16 @@ async function runs(token) {
           });
       }
     } else if (duplicate) {
-      const run = list.find((item) => item.id === duplicate);
+      let run = list.find((item) => item.id === duplicate);
+      if (!run.experiment.simulate) {
+        control.disabled = true;
+        try {
+          run = await api(resultUrl(duplicate, "status"));
+        } finally {
+          control.disabled = false;
+        }
+        if (token !== epoch) return;
+      }
       const copy = structuredClone(run.experiment);
       copy.simulation_temperature_c ??= null;
       if (copy.name_source === "auto") copy.name = "";
@@ -2826,10 +2848,12 @@ async function runs(token) {
     const version = ++refreshVersion;
     clearTimeout(pollTimer);
     try {
-      const updatedRuns = await api("/api/runs");
+      const updatedRuns = await api(runSummaryUrl);
       if (token !== epoch || version !== refreshVersion) return;
       state.runList = updatedRuns;
+      summaryTime = Date.now();
       list = visible();
+      if (current && !list.some(run => run.id === current.id)) return render();
       const updated = runRows(list, current?.id);
       if (updated !== rowMarkup) {
         rowContainer.innerHTML = updated;
@@ -2853,6 +2877,7 @@ async function runs(token) {
     }
   }
 
+  if (cached && Date.now() - summaryTime > 1000) return refreshRuns();
   try {
     await refreshLog();
   } catch (error) {
@@ -4383,7 +4408,7 @@ async function render() {
     const views = { catalog, explore, experiment, runs, replay, compare };
     const part = location.hash.slice(1);
     const current = Object.hasOwn(views, part) ? part : "explore";
-    if (current !== "catalog") await loadDataset();
+    if (current !== "catalog" && current !== "runs") await loadDataset();
     if (token !== epoch) return;
     const mapWorkspace = current === "explore" || current === "replay";
     if (

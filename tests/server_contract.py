@@ -238,7 +238,16 @@ def exercise(binary):
             retry = call(run + "/retry", {}, status=201)
             assert retry["retry_of"] == a and retry["sweep"]["attempt"] == 2
             call(run + "/retry", {}, status=400)
-            assert {r["id"] for r in call("/api/runs")} == {a, b, retry["id"]}
+            full = call("/api/runs")
+            assert {r["id"] for r in full} == {a, b, retry["id"]}
+            rows = call("/api/runs?summary=1")
+            assert [r["id"] for r in rows] == [r["id"] for r in full]
+            for row, original in zip(rows, full):
+                assert "simulate" not in row["experiment"]
+                assert row["cell_count"] == len(original["experiment"]["simulate"])
+                for key in ("sweep", "latest_attempt", "state", "retryable"):
+                    assert row[key] == original[key]
+            assert call(run + "/status")["experiment"] == manifest["experiment"]
             assert "simulation_temperature_c" not in manifest["experiment"]  # LIF
             for values, expected in [({}, 37), ({"simulation_temperature_c": None}, None),
                                      ({"simulation_temperature_c": 0}, 0)]:

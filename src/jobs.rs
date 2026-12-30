@@ -1047,8 +1047,8 @@ impl App {
                 write(&path, &state)?;
             }
         } else if self.slurm()
-            && base.join("slurm/job.json").is_file()
             && !terminal(s(&state["state"]))
+            && base.join("slurm/job.json").is_file()
         {
             match self.adapter("status", &base, &[]) {
                 Ok(info) => {
@@ -1198,14 +1198,54 @@ impl App {
             _ => missing("Resource unavailable"),
         }
     }
-    pub fn runs(&self) -> Result<V> {
+    fn run_row(&self, key: &str, summary: bool) -> Result<V> {
+        let mut row = self.info(key)?;
+        if summary {
+            let exp = &mut row["experiment"];
+            let count = exp["simulate"]
+                .as_array()
+                .context("missing simulated cells")?
+                .len();
+            exp.as_object_mut().unwrap().retain(|name, _| {
+                matches!(
+                    name.as_str(),
+                    "dataset" | "model" | "name" | "duration" | "compartments_per_cell" | "layout"
+                )
+            });
+            row["cell_count"] = json!(count);
+            row.as_object_mut().unwrap().retain(|name, _| {
+                matches!(
+                    name.as_str(),
+                    "id" | "job_id"
+                        | "created"
+                        | "state"
+                        | "source"
+                        | "detail"
+                        | "model_name"
+                        | "experiment"
+                        | "cell_count"
+                        | "elapsed_seconds"
+                        | "elapsed_estimated"
+                        | "compartment_counts"
+                        | "sweep"
+                        | "latest_attempt"
+                        | "retryable"
+                        | "runtime_versions"
+                )
+            });
+        }
+        Ok(row)
+    }
+    pub fn runs(&self, summary: bool) -> Result<V> {
         let mut recent = vec![];
         for e in fs::read_dir(&self.state)? {
             let p = e?.path();
             let m = p.join("manifest.json");
-            if m.is_file() {
+            if let Ok(meta) = m.metadata()
+                && meta.is_file()
+            {
                 recent.push((
-                    m.metadata()?.modified()?,
+                    meta.modified()?,
                     p.file_name().unwrap().to_string_lossy().into_owned(),
                 ))
             }
@@ -1214,8 +1254,10 @@ impl App {
         recent.truncate(50);
         let mut keys: indexmap::IndexSet<String> = recent.iter().map(|(_, k)| k.clone()).collect();
         let mut seen = HashSet::new();
+        let mut rows = Vec::with_capacity(keys.len());
+        let recent_count = recent.len();
         for (_, k) in recent {
-            let m = read(self.state.join(k).join("manifest.json"))?;
+            let m = self.run_row(&k, summary)?;
             if let Some(key) = m["sweep"]["id"].as_str()
                 && seen.insert(key.to_owned())
             {
@@ -1226,12 +1268,13 @@ impl App {
                     }
                 }
             }
+            rows.push(m);
         }
-        Ok(json!(
-            keys.iter()
-                .map(|k| self.info(k))
-                .collect::<Result<Vec<_>>>()?
-        ))
+        // Additional sweep attempts follow the recent rows in insertion order.
+        for k in keys.iter().skip(recent_count) {
+            rows.push(self.run_row(k, summary)?);
+        }
+        Ok(V::Array(rows))
     }
     pub fn cancel(&self, key: &str) -> Result<V> {
         let base = self.base(key)?;
