@@ -1022,6 +1022,9 @@ impl App {
     fn info(&self, key: &str) -> Result<V> {
         let base = self.base(key)?;
         let m = read(base.join("manifest.json"))?;
+        self.manifest_info(key, base, m)
+    }
+    fn manifest_info(&self, key: &str, base: PathBuf, m: V) -> Result<V> {
         let path = base.join("state.json");
         let mut state = read(&path)?;
         const MISSING_RESULTS: &str = "Slurm finished without published recordings";
@@ -1198,8 +1201,7 @@ impl App {
             _ => missing("Resource unavailable"),
         }
     }
-    fn run_row(&self, key: &str, summary: bool) -> Result<V> {
-        let mut row = self.info(key)?;
+    fn run_row(mut row: V, summary: bool) -> Result<V> {
         if summary {
             let exp = &mut row["experiment"];
             let count = exp["simulate"]
@@ -1236,7 +1238,14 @@ impl App {
         }
         Ok(row)
     }
-    pub fn runs(&self, summary: bool) -> Result<V> {
+    pub fn runs(&self, q: &Query) -> Result<V> {
+        let summary = q.get("summary").is_some_and(|v| v == "1");
+        let paged = q.contains_key("limit");
+        let limit = match q.get("limit").map(|v| v.parse::<usize>()) {
+            Some(Ok(n @ 1..=100)) => n,
+            None => 50,
+            _ => return bad("Run page size must be between 1 and 100"),
+        };
         let mut recent = vec![];
         for e in fs::read_dir(&self.state)? {
             let p = e?.path();
@@ -1250,31 +1259,68 @@ impl App {
                 ))
             }
         }
-        recent.sort_by_key(|item| std::cmp::Reverse(item.0));
-        recent.truncate(50);
-        let mut keys: indexmap::IndexSet<String> = recent.iter().map(|(_, k)| k.clone()).collect();
+        // Immutable manifest timestamps plus the id give stable page boundaries
+        // even if a new job arrives between requests.
+        recent.sort_unstable_by(|a, b| b.cmp(a));
         let mut seen = HashSet::new();
-        let mut rows = Vec::with_capacity(keys.len());
-        let recent_count = recent.len();
+        let mut rows = Vec::with_capacity(limit);
+        let mut extra = indexmap::IndexSet::new();
+        let mut cursor = None;
+        let mut more = false;
+        let mut before = q.get("after").map(String::as_str);
         for (_, k) in recent {
-            let m = self.run_row(&k, summary)?;
-            if let Some(key) = m["sweep"]["id"].as_str()
-                && seen.insert(key.to_owned())
-            {
+            if let Some(after) = before {
+                if k == after {
+                    before = None;
+                }
+                seen.insert(k);
+                continue;
+            }
+            if extra.contains(&k) && paged {
+                continue;
+            }
+            let base = self.base(&k)?;
+            let m = read(base.join("manifest.json"))?;
+            if q.get("dataset").is_some_and(|d| m["experiment"]["dataset"] != *d) {
+                continue;
+            }
+            let mut members = Vec::new();
+            if let Some(key) = m["sweep"]["id"].as_str() {
                 let p = self.state.join("sweeps").join(format!("{key}.json"));
                 if p.is_file() {
                     for h in read(p)?.as_array().context("invalid sweep")? {
-                        keys.extend(strings(h).map(str::to_owned));
+                        members.extend(strings(h).map(str::to_owned));
                     }
                 }
+                // A sweep belongs to the page containing its newest attempt.
+                if paged && members.iter().any(|id| seen.contains(id)) {
+                    continue;
+                }
             }
-            rows.push(m);
+            if rows.len() == limit {
+                more = true;
+                break;
+            }
+            extra.extend(members);
+            rows.push(Self::run_row(self.manifest_info(&k, base, m)?, summary)?);
+            seen.insert(k.clone());
+            cursor = Some(k);
         }
-        // Additional sweep attempts follow the recent rows in insertion order.
-        for k in keys.iter().skip(recent_count) {
-            rows.push(self.run_row(k, summary)?);
+        if before.is_some() {
+            return bad("Unknown run cursor");
         }
-        Ok(V::Array(rows))
+        for k in extra {
+            if !seen.contains(&k) {
+                rows.push(Self::run_row(self.info(&k)?, summary)?);
+            }
+        }
+        if paged {
+            let mut page = json!({"next": cursor.filter(|_| more)});
+            page["runs"] = V::Array(rows);
+            Ok(page)
+        } else {
+            Ok(V::Array(rows))
+        }
     }
     pub fn cancel(&self, key: &str) -> Result<V> {
         let base = self.base(key)?;

@@ -2586,8 +2586,16 @@ function statePill(s) {
   const status = s.state;
   return `<span class="pill ${status === "COMPLETED" ? "ok" : activeStates.has(status) ? "" : "warn"}">${esc(status.replaceAll("_", " "))}</span>`;
 }
-async function listRuns() {
-  state.runList = await api("/api/runs");
+async function listRuns(...selectedIds) {
+  const rows = await api("/api/runs");
+  // Replay and Compare can open a recording older than the recent-run window.
+  for (const id of new Set(selectedIds)) {
+    if (/^[a-f0-9]{32}$/.test(id) && !rows.some(row => row.id === id)) {
+      const run = await api(resultUrl(id, "status"));
+      if (run.experiment.dataset === state.dataset) rows.push(run);
+    }
+  }
+  state.runList = rows;
 }
 const runDateFormat = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric",
@@ -2671,33 +2679,34 @@ function connectJobLog() {
   };
 }
 
-const runSummaryUrl = "/api/runs?summary=1";
-let summaryTime = 0;
+const runHistory = new Map();
+function runPage(dataset, after) {
+  const query = new URLSearchParams({ summary: 1, dataset, limit: 20 });
+  if (after) query.set("after", after);
+  return api("/api/runs?" + query);
+}
 
 async function runs(token) {
-  const caption = state.catalog.datasets.find(d => d.id === state.dataset)?.name ?? state.dataset;
-  // Paint cached rows immediately, except when a newly submitted job is missing.
-  const cached = state.runList.some(r => r.experiment.dataset === state.dataset &&
-    (!state.activeJob || r.id === state.activeJob));
+  const dataset = state.dataset;
+  const caption = state.catalog.datasets.find(d => d.id === dataset)?.name ?? dataset;
+  let history = runHistory.get(dataset);
+  const cached = history?.runs.length &&
+    (!state.activeJob || history.runs.some(r => r.id === state.activeJob));
   if (!cached) {
     page.innerHTML = header("Runs", caption) +
       panel("Experiments", '<div class="empty" role="status">Loading experiments…</div>');
-    const rows = await api(runSummaryUrl);
+    const first = await runPage(dataset);
     if (token !== epoch) return;
-    state.runList = rows;
-    summaryTime = Date.now();
+    history = { ...first, refreshed: Date.now(), scroll: 0 };
+    runHistory.set(dataset, history);
   }
-  const reference = state.catalog.references.filter(
-    (run) => run.dataset === state.dataset,
-  );
-  const visible = () =>
-    state.runList.filter((run) => run.experiment.dataset === state.dataset);
-  let list = visible();
+  const reference = state.catalog.references.filter(run => run.dataset === dataset);
+  let list = history.runs;
   const current =
     list.find((run) => run.id === state.activeJob) ||
     list.find((run) => activeStates.has(run.state)) ||
     list[0];
-  state.activeJob = current?.id;
+  history.selected = state.activeJob = current?.id;
   let rowMarkup = runRows(list, current?.id);
   page.innerHTML =
     header(
@@ -2706,7 +2715,7 @@ async function runs(token) {
       button("New experiment", 'id="new-run"', "primary"),
     ) +
     `<div class="stack"><div class="runs-workspace">
-    ${panel("Experiments", `<div id="run-rows" tabindex="0" aria-label="Experiments list">${rowMarkup}</div>`)}
+    ${panel("Experiments", `<div id="run-rows" tabindex="0" aria-label="Experiments list"><div id="run-items">${rowMarkup}</div><div id="run-more" role="status" hidden></div></div>`)}
     <div id="run-log-pane">${
       current
         ? panel(
@@ -2754,12 +2763,55 @@ async function runs(token) {
   };
 
   const rowContainer = $("#run-rows");
-  const scrollPositions = (state.runScroll ||= {});
-  const dataset = state.dataset;
-  rowContainer.scrollTop = scrollPositions[dataset] || 0;
+  const items = $("#run-items");
+  const more = $("#run-more");
+  let loading = false;
+  rowContainer.scrollTop = history.scroll;
   rowContainer.onscroll = () => {
-    scrollPositions[dataset] = rowContainer.scrollTop;
+    history.scroll = rowContainer.scrollTop;
+    loadOlder();
   };
+  function updateRows() {
+    const updated = runRows(list, current?.id);
+    if (updated === rowMarkup) return;
+    const top = rowContainer.scrollTop;
+    items.innerHTML = updated;
+    rowMarkup = updated;
+    rowContainer.scrollTop = top;
+  }
+  async function loadOlder() {
+    if (token !== epoch || loading || !history.next || !more.hidden ||
+        rowContainer.scrollHeight - rowContainer.scrollTop - rowContainer.clientHeight > 300) return;
+    loading = true;
+    more.textContent = "Loading older experiments…";
+    more.hidden = false;
+    try {
+      const older = await runPage(dataset, history.next);
+      if (token !== epoch) return;
+      const ids = new Set(list.map(run => run.id));
+      const added = older.runs.filter(run => !ids.has(run.id));
+      list.push(...added);
+      history.next = older.next;
+      if (added.length) {
+        const markup = runRows(added, current?.id);
+        items.insertAdjacentHTML("beforeend", markup);
+        rowMarkup += markup;
+        if (added.some(run => activeStates.has(run.state))) scheduleRefresh();
+      }
+      more.hidden = true;
+      requestAnimationFrame(loadOlder);
+    } catch {
+      if (token !== epoch) return;
+      more.innerHTML = 'Could not load older experiments. ' + button("Retry", 'type="button"', "small");
+      more.querySelector("button").onclick = () => {
+        more.hidden = true;
+        loadOlder();
+      };
+    } finally {
+      loading = false;
+    }
+  }
+  requestAnimationFrame(loadOlder);
   rowContainer.onclick = handle(async (event) => {
     const control = event.target.closest("button");
     if (!control) return;
@@ -2775,7 +2827,7 @@ async function runs(token) {
       route("compare");
     } else if (logs) {
       if (state.activeJob !== logs) {
-        scrollPositions[dataset] = rowContainer.scrollTop;
+        history.scroll = rowContainer.scrollTop;
         state.activeJob = logs;
         await render();
       }
@@ -2848,17 +2900,29 @@ async function runs(token) {
     const version = ++refreshVersion;
     clearTimeout(pollTimer);
     try {
-      const updatedRuns = await api(runSummaryUrl);
+      const first = await runPage(dataset);
       if (token !== epoch || version !== refreshVersion) return;
-      state.runList = updatedRuns;
-      summaryTime = Date.now();
-      list = visible();
-      if (current && !list.some(run => run.id === current.id)) return render();
-      const updated = runRows(list, current?.id);
-      if (updated !== rowMarkup) {
-        rowContainer.innerHTML = updated;
-        rowMarkup = updated;
+      // Bridge a gap if more than one page arrived while Runs was closed.
+      const known = new Set(list.map(run => run.id));
+      while (first.next && !first.runs.some(run => known.has(run.id))) {
+        const next = await runPage(dataset, first.next);
+        if (token !== epoch || version !== refreshVersion) return;
+        first.runs.push(...next.runs);
+        first.next = next.next;
       }
+      const fresh = new Map(first.runs.map(run => [run.id, run]));
+      // Older completed pages are immutable. Only poll active jobs outside page one.
+      const active = list.filter(run => !fresh.has(run.id) && activeStates.has(run.state));
+      for (const run of active) {
+        fresh.set(run.id, await api(resultUrl(run.id, "status")));
+        if (token !== epoch || version !== refreshVersion) return;
+      }
+      const firstIds = new Set(first.runs.map(run => run.id));
+      const tail = list.filter(run => !firstIds.has(run.id));
+      if (!tail.length) history.next = first.next;
+      history.runs = list = [...first.runs, ...tail.map(run => fresh.get(run.id) || run)];
+      history.refreshed = Date.now();
+      updateRows();
       await refreshLog(version);
     } catch (error) {
       if (token !== epoch || version !== refreshVersion) return;
@@ -2873,11 +2937,12 @@ async function runs(token) {
 
   function scheduleRefresh() {
     if (token === epoch && list.some((run) => activeStates.has(run.state))) {
+      clearTimeout(pollTimer);
       pollTimer = setTimeout(refreshRuns, 2600);
     }
   }
 
-  if (cached && Date.now() - summaryTime > 1000) return refreshRuns();
+  if (cached && Date.now() - history.refreshed > 1000) return refreshRuns();
   try {
     await refreshLog();
   } catch (error) {
@@ -3631,7 +3696,7 @@ function showReplayLoading() {
 async function replay(token) {
   const stage = $("#replay-loading-stage");
   if (stage) stage.textContent = "Finding recordings";
-  await listRuns();
+  await listRuns(state.replayId);
   if (token !== epoch) return;
   const choices = runsFor();
   if (!choices.length) {
@@ -3789,7 +3854,7 @@ async function replay(token) {
   });
 }
 async function compare(token) {
-  await listRuns();
+  await listRuns(state.compareA, state.compareB);
   if (token !== epoch) return;
   const choices = runsFor();
   if (choices.length < 2) {
@@ -4569,6 +4634,7 @@ $("#compute-details").onclick = () => {
     if (state.catalog.scheduler === "slurm") computeTimer = setTimeout(refreshComputeStatus, 10000);
     $("#dataset").onchange = () => {
       state.dataset = $("#dataset").value;
+      state.activeJob = runHistory.get(state.dataset)?.selected;
       state.detail = null;
       state.search = "";
       state.kind = "";

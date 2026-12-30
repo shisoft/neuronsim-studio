@@ -791,6 +791,12 @@ tr.selected td:first-child {
   overflow: auto;
   scrollbar-gutter: stable;
 }
+#run-more {
+  padding: 14px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 14px;
+}
 #run-rows .job {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 7px 12px;

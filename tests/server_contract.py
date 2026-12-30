@@ -254,7 +254,17 @@ def exercise(binary):
                 trial = call("/api/runs", {**spec, "model": mark["id"], **values}, status=201)
                 saved = json.loads((state / trial["id"] / "manifest.json").read_text())
                 assert saved["experiment"].get("simulation_temperature_c") == expected
+            page_url = "/api/runs?summary=1&dataset=minnie&limit=2"
+            first = call(page_url)
+            assert len(first["runs"]) == 2 and first["next"]
+            assert call(page_url.replace("minnie", "other")) == {"runs": [], "next": None}
+            call(page_url + "&after=missing", status=400)
+            call("/api/runs?limit=0", status=400)
             cable_run = call("/api/runs", cable, status=201)
+            second = call(page_url + "&after=" + first["next"])
+            assert second["next"] is None and len(second["runs"]) == 4
+            assert {r["id"] for r in second["runs"] if "sweep" in r} == {a, b, retry["id"]}
+            assert len({r["id"] for r in first["runs"] + second["runs"]} - {cable_run["id"]}) == 6
             cable_manifest = json.loads((state / cable_run["id"] / "manifest.json").read_text())
             assert cable_manifest["experiment"]["compartment_grid"] == "full_d_lambda"
             assert cable_manifest["experiment"]["simulation_temperature_c"] == 6.3

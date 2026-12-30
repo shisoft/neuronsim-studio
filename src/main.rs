@@ -129,7 +129,7 @@ impl App {
             (true, ["api", "runs"]) => Ok(Reply::Json(self.launch(&body)?, 201)),
             (true, ["api", "sweeps"]) => Ok(Reply::Json(self.sweep(&body, false)?, 201)),
             (true, ["api", "sweeps", "estimate"]) => ok(self.sweep(&body, true)?),
-            (false, ["api", "runs"]) => ok(self.runs(q.get("summary").is_some_and(|v| v == "1"))?),
+            (false, ["api", "runs"]) => ok(self.runs(&q)?),
             (true, ["api", "runs", key, "retry"]) => Ok(Reply::Json(self.retry(key)?, 201)),
             (true, ["api", "runs", key, "cancel"]) => ok(self.cancel(key)?),
             (false, ["api", "runs", key, op]) => self.run_route(key, op, &q),
