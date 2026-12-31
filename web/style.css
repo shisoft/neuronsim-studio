@@ -2297,3 +2297,20 @@ body:has(.wave-expanded) { overflow:hidden; }
   pointer-events:none;
 }
 #wave-plots[aria-busy="true"] + #wave-loading { display:block; }
+
+#wave-picker { width:min(800px, calc(100% - 28px)); }
+#wave-picker[open] { display:flex; flex-direction:column; }
+#wave-picker .wave-tools { padding:12px 16px; gap:12px; }
+#wave-search { flex:1; min-width:140px; }
+#wave-picker input[type=checkbox] { width:16px; height:16px; accent-color:var(--accent); cursor:pointer; }
+#wave-picker .wave-results {
+  height:min(48dvh,460px);
+  min-height:100px;
+  overflow:auto;
+  border-block:1px solid var(--line);
+}
+#wave-picker td:nth-last-child(-n+2) { text-align:right; font-variant-numeric:tabular-nums; }
+#wave-picker tr:has(input) { cursor:pointer; }
+#wave-picker tr:has(input:checked) { background:#5ce0be17; color:var(--accent); }
+#wave-picker tr:has(input:disabled) { opacity:.55; cursor:default; }
+#wave-total { margin-right:auto; color:var(--muted); }

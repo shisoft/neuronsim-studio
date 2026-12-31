@@ -4069,7 +4069,32 @@ function voltageComparison(two) {
     <div class="transport"><input id="shared-time" type="range" aria-label="Shared time cursor" min="0" step="any"><span id="compare-time" class="mono time"></span></div>
     <output id="wave-readout" class="mono"></output>
     <div class="wave-tools" id="wave-selection" hidden>
-      <select id="wave-add" aria-label="Add a soma to overlay"></select>
+      <button class="btn small primary" id="wave-add" aria-haspopup="dialog">Select somas</button>
+      <dialog id="wave-picker" class="replay-setup-dialog" aria-labelledby="wave-picker-title">
+        <header class="compute-dialog-header">
+          <h2 id="wave-picker-title">Select somas for overlay</h2>
+          <button class="btn small" id="wave-close">Close</button>
+        </header>
+        <div class="wave-tools">
+          <input type="search" id="wave-search" placeholder="Search soma ID" aria-label="Search soma ID" autofocus>
+          <select id="wave-type" aria-label="Cell type"></select>
+          <select id="wave-polarity" aria-label="Polarity">
+            <option value="">All polarities</option><option value="E">Excitatory</option><option value="I">Inhibitory</option>
+          </select>
+          <label class="row"><input type="checkbox" id="wave-only">Selected only</label>
+        </div>
+        <div class="wave-results">
+          <table aria-label="Recorded somas"><thead><tr><th scope="col">Pick</th>
+            ${[["id","Soma ID"],["type","Type"],["ei","Polarity"],["incoming","Incoming"],["outgoing","Outgoing"]]
+              .map(([key,label])=>`<th scope="col"><button class="cell-sort" data-wave-sort="${key}">${label}<span aria-hidden="true">↕</span></button></th>`).join("")}
+          </tr></thead><tbody></tbody></table>
+        </div>
+        <footer class="wave-tools">
+          <span id="wave-total" aria-live="polite"></span>
+          <button class="btn small" id="wave-clear">Clear selection</button>
+          <button class="btn primary" id="wave-apply">Apply selection</button>
+        </footer>
+      </dialog>
       <div id="wave-chips" class="row"></div>
     </div>
     <div id="wave-status" role="status"></div>
@@ -4107,6 +4132,130 @@ async function sampleSomas(run, info, start, end, signal) {
   }
   return { times, rows, step, dt };
 }
+function connectWavePicker(paired, types, cell, limit, getPins, apply) {
+  const dialog = $("#wave-picker"),
+    body = dialog.querySelector("tbody");
+  const scroller = dialog.querySelector(".wave-results");
+  const search = $("#wave-search"),
+    type = $("#wave-type"),
+    polarity = $("#wave-polarity"),
+    only = $("#wave-only");
+  const headings = dialog.querySelectorAll("[data-wave-sort]");
+  let draft,
+    matches,
+    sort = "incoming",
+    desc = true;
+  type.innerHTML = options(
+    [["", "All cell types"], ...types.map((t) => [t, t])],
+    "",
+  );
+  function append() {
+    const start = body.rows.length;
+    body.insertAdjacentHTML(
+      "beforeend",
+      matches
+        .slice(start, start + 80)
+        .map((id) => {
+          const c = cell(id);
+          const count = (key) => (Number.isFinite(c[key]) ? fmt(c[key]) : "—");
+          return `<tr><td><input type="checkbox" value="${esc(id)}" aria-label="Select soma ${esc(id)}" ${draft.has(id) ? "checked" : ""} ${draft.size >= limit && !draft.has(id) ? "disabled" : ""}></td>
+        <td class="mono">${esc(id)}</td><td>${esc(c.type || "Unknown")}</td>
+        <td>${stimulusPolarity(c)}</td><td>${count("incoming")}</td><td>${count("outgoing")}</td></tr>`;
+        })
+        .join(""),
+    );
+  }
+  function update() {
+    $("#wave-total").textContent =
+      `${fmt(matches.length)} matching · ${draft.size} of ${limit} selected`;
+    $("#wave-clear").disabled = !draft.size;
+    $("#wave-apply").disabled = !draft.size;
+    for (const input of body.querySelectorAll("input"))
+      input.disabled = !input.checked && draft.size >= limit;
+  }
+  function list() {
+    const term = search.value.trim();
+    matches = paired.filter((id) => {
+      const c = cell(id);
+      return (
+        (!only.checked || draft.has(id)) &&
+        id.includes(term) &&
+        (!type.value || type.value === c.type) &&
+        (!polarity.value || polarity.value === c.ei)
+      );
+    });
+    matches.sort((x, y) => {
+      const a = cell(x),
+        b = cell(y);
+      const order =
+        sort === "incoming" || sort === "outgoing"
+          ? (a[sort] ?? -1) - (b[sort] ?? -1)
+          : sort === "id"
+            ? x.localeCompare(y)
+            : stimulusCollator.compare(a[sort] ?? "", b[sort] ?? "");
+      return (desc ? -order : order) || x.localeCompare(y);
+    });
+    for (const btn of headings) {
+      const active = btn.dataset.waveSort === sort;
+      if (active)
+        btn
+          .closest("th")
+          .setAttribute("aria-sort", desc ? "descending" : "ascending");
+      else btn.closest("th").removeAttribute("aria-sort");
+      btn.querySelector("span").textContent = active ? (desc ? "↓" : "↑") : "↕";
+    }
+    scroller.scrollTop = 0;
+    body.innerHTML = matches.length
+      ? ""
+      : '<tr><td colspan="6" class="muted">No matching somas.</td></tr>';
+    append();
+    update();
+  }
+  for (const btn of headings)
+    btn.onclick = () => {
+      const key = btn.dataset.waveSort;
+      desc = key === sort ? !desc : key === "incoming" || key === "outgoing";
+      sort = key;
+      list();
+    };
+  scroller.onscroll = () => {
+    if (
+      body.rows.length < matches.length &&
+      scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 100
+    )
+      append();
+  };
+  body.onclick = (e) => {
+    if (!e.target.matches("input"))
+      e.target.closest("tr")?.querySelector("input")?.click();
+  };
+  body.onchange = (e) => {
+    const input = e.target;
+    if (input.checked) draft.add(input.value);
+    else draft.delete(input.value);
+    if (only.checked) list();
+    else update();
+  };
+  search.oninput = type.onchange = polarity.onchange = only.onchange = list;
+  $("#wave-add").onclick = () => {
+    draft = new Set(getPins());
+    search.value = type.value = polarity.value = "";
+    only.checked = false;
+    list();
+    dialog.showModal();
+  };
+  $("#wave-clear").onclick = () => {
+    draft.clear();
+    only.checked = false;
+    list();
+  };
+  $("#wave-close").onclick = () => dialog.close();
+  $("#wave-apply").onclick = () => {
+    dialog.close();
+    apply([...draft]);
+  };
+}
+
 function connectWaves(runs, paired, duration, token) {
   const box = $("#waves"),
     plots = $("#wave-plots"),
@@ -4148,7 +4297,7 @@ function connectWaves(runs, paired, duration, token) {
     pending,
     timer,
     version = 0;
-  let pins = paired.includes(selected()) ? [selected()] : [];
+  let pins = [];
   const traces = new Map();
   slider.max = duration;
   const dispose = () => {
@@ -4198,15 +4347,6 @@ function connectWaves(runs, paired, duration, token) {
     );
     $("#wave-count").textContent =
       fmt(ids.length) + (two ? " matched" : " recorded") + " somas";
-    $("#wave-add").innerHTML = options(
-      [
-        ["", "＋ Add soma to overlay"],
-        ...ids.map((id) => [id, (cell(id).type || "") + " · " + id]),
-      ],
-      "",
-    );
-    pins = pins.filter((id) => ids.includes(id));
-    if (!pins.length && ids.length) pins.push(ids[0]);
     refresh();
   }
   function pin(id) {
@@ -4556,6 +4696,7 @@ function connectWaves(runs, paired, duration, token) {
     if (!refine) plots.replaceChildren();
     plots.classList.toggle("paired", two && heatmap);
     $("#wave-selection").hidden = !overlay;
+    for (const id of ["#wave-filter", "#wave-sort", "#wave-count"]) $(id).hidden = overlay;
     if (overlay) chips();
     $("#wave-scale").innerHTML =
       (heatmap
@@ -4571,11 +4712,11 @@ function connectWaves(runs, paired, duration, token) {
     readout.textContent = heatmap
       ? "Hover to inspect · Click a row to overlay its trace"
       : "Hover for voltages · Click to move the cursor";
-    if (!ids.length || (overlay && !pins.length)) {
+    if (overlay ? !pins.length : !ids.length) {
       plots.ariaBusy = "false";
       readout.textContent = "";
-      status.textContent = ids.length
-        ? "Add a soma above to compare traces."
+      status.textContent = overlay
+        ? "Use Select somas to compare traces."
         : "No matching cells. Change the filter or recording.";
       return;
     }
@@ -4660,14 +4801,14 @@ function connectWaves(runs, paired, duration, token) {
   for (const el of page.querySelectorAll("[data-wave]"))
     el.onclick = () => {
       mode = el.dataset.wave;
-      if (mode === "Overlay" && pins.length < 2)
-        pins = [...new Set([...pins, ...ids.slice(0, 2)])].slice(0, 2);
+      if (mode === "Overlay" && !pins.length)
+        pins = (ids.length ? ids : paired).slice(0, 2);
       refresh();
     };
-  $("#wave-add").onchange = (e) => {
-    if (e.target.value) pin(e.target.value);
-    e.target.value = "";
-  };
+  connectWavePicker(paired, types, cell, colors.length, () => pins, (next) => {
+    pins = next;
+    refresh();
+  });
   $("#wave-filter").onchange = $("#wave-sort").onchange = filter;
   $("#wave-reset").onclick = () => setRange(0, duration);
   $("#wave-expand").onclick = (e) => {
@@ -4680,10 +4821,6 @@ function connectWaves(runs, paired, duration, token) {
   };
   for (const el of page.querySelectorAll("[data-wave-id]"))
     el.onclick = () => {
-      if (!ids.includes(el.dataset.waveId)) {
-        $("#wave-filter").value = "";
-        filter();
-      }
       pin(el.dataset.waveId);
       box.scrollIntoView({ block: "center" });
     };
