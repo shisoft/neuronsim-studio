@@ -2272,7 +2272,7 @@ th[aria-sort] .cell-sort span {
 .wave-plot i { position:absolute; top:12px; bottom:22px; width:1px; background:white; box-shadow:0 0 3px #000; pointer-events:none; }
 .wave-plot canvas { height:clamp(215px,30vh,420px); cursor:crosshair; touch-action:none; }
 .paired .wave-plot canvas { height:clamp(130px,18vh,250px); }
-#wave-readout { display:block; margin:6px 0 12px; color:var(--cyan); font-size:12px; overflow-wrap:anywhere; }
+#wave-readout { display:flex; flex-wrap:wrap; gap:4px 16px; margin:6px 0 12px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 #wave-chips { flex-wrap:wrap; }
 .wave-expanded { position:fixed; inset:12px; z-index:100; overflow:auto; background:var(--panel); }
 .wave-expanded .wave-plot canvas { height:55dvh; }

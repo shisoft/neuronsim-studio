@@ -4380,6 +4380,12 @@ function connectWaves(runs, paired, duration, token) {
       bar.style.left = position(state.time, canvas.clientWidth) + "px";
     }
   }
+  function reading(color, text) {
+    const span = document.createElement("span");
+    span.style.color = color;
+    span.textContent = text;
+    return span;
+  }
   function graph(title, painter, detail, existing) {
     // Keep pointer capture and the current image during background refinement.
     if (existing) {
@@ -4426,9 +4432,8 @@ function connectWaves(runs, paired, duration, token) {
           span,
         );
       } else if (!drag)
-        readout.textContent = canvas.detail(
-          start + fraction(e) * (end - start),
-          row(e),
+        readout.replaceChildren(
+          ...canvas.detail(start + fraction(e) * (end - start), row(e)),
         );
     };
     canvas.onpointerup = (e) => {
@@ -4571,25 +4576,15 @@ function connectWaves(runs, paired, duration, token) {
           ctx.fillText(label, 5, 18 + ((i + 0.5) * (h - 36)) / ids.length, 36);
         }
       },
-      (t, i) =>
-        [
-          cell(ids[i]).type,
-          ids[i],
-          ...samples.map((s, n) => {
-            if (overview && (t < s.times[0] || t > s.times.at(-1))) s = overview[n];
-            const j = nearest(s.times, t);
-            return (
-              runs[n].label +
-              " " +
-              s.rows[j][indices[n].get(ids[i])] +
-              " mV @ " +
-              fmt(s.times[j]) +
-              " ms"
-            );
-          }),
-        ]
-          .filter(Boolean)
-          .join(" · "),
+      (t, i) => [
+        [cell(ids[i]).type, ids[i]].filter(Boolean).join(" · "),
+        ...samples.map((s, n) => {
+          if (overview && (t < s.times[0] || t > s.times.at(-1))) s = overview[n];
+          const j = nearest(s.times, t);
+          const voltage = s.rows[j][indices[n].get(ids[i])];
+          return reading(colors[n], `${runs[n].label} ${voltage} mV @ ${fmt(s.times[j])} ms`);
+        }),
+      ],
       plots.querySelectorAll("canvas")[k],
     );
   }
@@ -4648,12 +4643,12 @@ function connectWaves(runs, paired, duration, token) {
         }
         ctx.restore();
       },
-      (t) =>
-        fmt(t) +
-        " ms · " +
-        series
-          .map((s) => s.label + " " + fmt(s.v[nearest(s.t, t)]) + " mV")
-          .join(" · "),
+      (t) => [
+        fmt(t) + " ms",
+        ...series.map((s) =>
+          reading(s.color, `${s.label} ${fmt(s.v[nearest(s.t, t)])} mV`),
+        ),
+      ],
     );
   }
   function population(sample, k) {
@@ -4818,6 +4813,12 @@ function connectWaves(runs, paired, duration, token) {
   slider.oninput = () => {
     state.time = +slider.value;
     sync();
+    const canvas = plots.querySelector("canvas");
+    if (canvas && mode !== "Heatmap") {
+      if (mode === "Population" && (state.time < start || state.time > end))
+        readout.textContent = "Cursor outside the visible time range.";
+      else readout.replaceChildren(...canvas.detail(state.time));
+    }
   };
   for (const el of page.querySelectorAll("[data-wave-id]"))
     el.onclick = () => {
