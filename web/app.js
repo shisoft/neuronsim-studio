@@ -4141,6 +4141,7 @@ function connectWaves(runs, paired, duration, token) {
     start = 0,
     end = duration,
     samples,
+    overview,
     pending,
     timer,
     version = 0;
@@ -4168,6 +4169,7 @@ function connectWaves(runs, paired, duration, token) {
     return lo && t - times[lo - 1] < times[lo] - t ? lo - 1 : lo;
   };
   function filter() {
+    backdrop = [];
     const kind = $("#wave-filter").value,
       sort = $("#wave-sort").value;
     ids = paired.filter(
@@ -4235,12 +4237,19 @@ function connectWaves(runs, paired, duration, token) {
       bar.style.left = position(state.time, canvas.clientWidth) + "px";
     }
   }
-  function graph(title, painter, detail) {
+  function graph(title, painter, detail, existing) {
+    // Keep pointer capture and the current image during background refinement.
+    if (existing) {
+      existing.paint = painter;
+      existing.detail = detail;
+      return;
+    }
     const node = document.createElement("div");
     node.innerHTML = `<div class="wave-title">${esc(title)}</div><div class="wave-plot"><canvas class="chart" aria-label="${esc(title)}"></canvas><i></i></div>`;
     plots.append(node);
     const canvas = node.querySelector("canvas");
     canvas.paint = painter;
+    canvas.detail = detail;
     const fraction = (e) =>
       clamp(
         (e.clientX - canvas.getBoundingClientRect().left - plotLeft) /
@@ -4274,7 +4283,7 @@ function connectWaves(runs, paired, duration, token) {
           span,
         );
       } else if (!drag)
-        readout.textContent = detail(
+        readout.textContent = canvas.detail(
           start + fraction(e) * (end - start),
           row(e),
         );
@@ -4313,7 +4322,8 @@ function connectWaves(runs, paired, duration, token) {
     if (mode !== "Overlay") {
       pending?.abort();
       clearTimeout(timer);
-      timer = setTimeout(refresh, 220);
+      if (!coversRange(samples))
+        timer = setTimeout(() => refresh(true), 220);
     }
   }
   function stimulusBands(surface, only) {
@@ -4340,7 +4350,12 @@ function connectWaves(runs, paired, duration, token) {
     return x;
   }
 
-  function heat(sample, k) {
+  function coversRange(batch) {
+    return batch && (batch.key === start + ":" + end ||
+      batch.every(s => s.step === 1 && s.times[0] <= start && s.times.at(-1) >= end - 1e-7));
+  }
+
+  function heatTile(sample, k) {
     const { rows, times } = sample;
     const tile = document.createElement("canvas");
     tile.width = times.length;
@@ -4369,6 +4384,15 @@ function connectWaves(runs, paired, duration, token) {
       }
     }
     ctx.putImageData(pixels, 0, 0);
+    return tile;
+  }
+
+  // Keep the full time span underneath detail tiles when panning out of bounds.
+  let backdrop = [];
+  function heat(sample, k) {
+    const base = overview?.[k];
+    if (base && !backdrop[k]) backdrop[k] = heatTile(base, k);
+    const tile = base === sample ? backdrop[k] : heatTile(sample, k);
     const stimulus = runs[k].info.stimulus;
     const field = stimulus?.field_v_m;
     const caption = [
@@ -4388,10 +4412,13 @@ function connectWaves(runs, paired, duration, token) {
         ctx.rect(plotLeft, 14, plotWidth(w), h - 36);
         ctx.clip();
         ctx.imageSmoothingEnabled = tile.height > h - 36;
-        const half = (sample.dt * sample.step) / 2;
-        const l = x(times[0] - half),
-          r = x(times.at(-1) + half);
-        ctx.drawImage(tile, l, 14, r - l, h - 36);
+        const paint = (image, { times, dt, step }) => {
+          const half = dt * step / 2;
+          const l = x(times[0] - half), r = x(times.at(-1) + half);
+          ctx.drawImage(image, l, 14, r - l, h - 36);
+        };
+        if (base && base !== sample) paint(backdrop[k], base);
+        paint(tile, sample);
         ctx.restore();
         const stride = Math.max(1, Math.ceil((ids.length * 18) / (h - 36)));
         for (let i = 0; i < ids.length; i += stride) {
@@ -4406,6 +4433,7 @@ function connectWaves(runs, paired, duration, token) {
           cell(ids[i]).type,
           ids[i],
           ...samples.map((s, n) => {
+            if (overview && (t < s.times[0] || t > s.times.at(-1))) s = overview[n];
             const j = nearest(s.times, t);
             return (
               runs[n].label +
@@ -4419,6 +4447,7 @@ function connectWaves(runs, paired, duration, token) {
         ]
           .filter(Boolean)
           .join(" · "),
+      plots.querySelectorAll("canvas")[k],
     );
   }
   function lines(series) {
@@ -4511,7 +4540,7 @@ function connectWaves(runs, paired, duration, token) {
       color: colors[k],
     };
   }
-  async function refresh() {
+  async function refresh(refine = false) {
     clearTimeout(timer);
     const turn = ++version;
     pending?.abort();
@@ -4521,7 +4550,7 @@ function connectWaves(runs, paired, duration, token) {
       heatmap = mode === "Heatmap";
     for (const el of page.querySelectorAll("[data-wave]"))
       el.setAttribute("aria-pressed", el.dataset.wave === mode);
-    plots.replaceChildren();
+    if (!refine) plots.replaceChildren();
     plots.classList.toggle("paired", two && heatmap);
     chips();
     $("#wave-scale").innerHTML =
@@ -4545,7 +4574,7 @@ function connectWaves(runs, paired, duration, token) {
         : "No matching cells. Change the filter or recording.";
       return;
     }
-    status.textContent = "Loading " + mode.toLowerCase() + "…";
+    if (!refine) status.textContent = "Loading " + mode.toLowerCase() + "…";
     try {
       if (overlay) {
         const series = await Promise.all(
@@ -4581,16 +4610,22 @@ function connectWaves(runs, paired, duration, token) {
           "Full traces · " + pins.length + " of 8 somas selected";
       } else {
         const key = start + ":" + end;
-        if (samples?.key !== key) {
+        if (coversRange(overview)) samples = overview;
+        if (!coversRange(samples)) {
           const loaded = await Promise.all(
             runs.map((r) => sampleSomas(r.id, r.info, start, end, signal)),
           );
-          if (turn !== version || token !== epoch) return;
+          if (signal.aborted || turn !== version || token !== epoch) return;
           samples = loaded;
           samples.key = key;
+          if (start === 0 && end === duration) overview = samples;
         }
         if (heatmap) samples.forEach(heat);
-        else lines(samples.map(population));
+        else {
+          const series = samples.map(population);
+          plots.replaceChildren();
+          lines(series);
+        }
         status.textContent =
           samples
             .map(
@@ -5439,9 +5474,6 @@ $("#compute-details").onclick = () => {
       render();
     };
     window.addEventListener("hashchange", render);
-    window.addEventListener("resize", () => {
-      if (state.view === "compare") render();
-    });
     await render();
   } catch (error) {
     page.innerHTML = panel(
