@@ -4047,16 +4047,615 @@ async function replay(token) {
     redrawCharts();
   });
 }
+function voltageComparison(two) {
+  return panel(
+    "Soma voltage",
+    `<div id="waves">
+    <div class="wave-tools">
+      <select id="wave-filter" aria-label="Filter recorded cells"></select>
+      <select id="wave-sort" aria-label="Sort somas">
+        <option value="type">Cell type</option><option value="first">First spike · A</option>
+        <option value="count">Spike count · A</option>${two ? '<option value="change">Spike count change</option>' : ""}
+        <option value="id">Soma ID</option></select>
+      <span id="wave-count" class="muted"></span>
+      <div class="row"><button class="btn small" id="wave-reset" disabled>Reset zoom</button>
+      <button class="btn small" id="wave-expand">Expand</button></div>
+    </div>
+    <div id="wave-scale" class="row"></div>
+    <div id="wave-plots"></div>
+    <div class="transport"><input id="shared-time" type="range" aria-label="Shared time cursor" min="0" step="any"><span id="compare-time" class="mono time"></span></div>
+    <output id="wave-readout" class="mono"></output>
+    <div class="wave-tools">
+      <select id="wave-add" aria-label="Add a soma to overlay"></select>
+      <div id="wave-chips" class="row"></div>
+    </div>
+    <div id="wave-status" role="status"></div>
+  </div>`,
+    `<div class="replay-view-switch" role="group" aria-label="Voltage view">${["Heatmap", "Overlay", "Population"].map((mode) => button(mode, `data-wave="${mode}"`, "small")).join("")}</div>`,
+  );
+}
+async function sampleSomas(run, info, start, end, signal) {
+  // Request only visible time points, in bounded batches, without branch voltages.
+  const dt = info.duration / Math.max(1, info.samples - 1);
+  const first = Math.max(0, Math.floor(start / dt));
+  const last = Math.min(info.samples - 1, Math.ceil(end / dt));
+  const budget = clamp(Math.floor(1500000 / info.ids.length), 64, 1000);
+  const step = Math.max(1, Math.ceil((last - first) / budget));
+  const batch = clamp(Math.floor(90000 / info.ids.length), 1, 100);
+  const times = [],
+    rows = [];
+  for (let i = first; i <= last; ) {
+    const count =
+      step > 500 ? 1 : Math.min(batch, Math.floor((last - i) / step) + 1);
+    const params = new URLSearchParams({
+      t: Math.max(0, (i - 0.25) * dt),
+      step,
+      count,
+    });
+    const response = await fetch(resultUrl(run, "frames") + "?" + params, {
+      signal,
+    });
+    if (!response.ok) throw Error("Could not load soma samples.");
+    const frames = await response.json();
+    times.push(...frames.times);
+    rows.push(...frames.soma);
+    if (i + (count - 1) * step === last) break;
+    i = Math.min(last, i + count * step);
+  }
+  return { times, rows, step, dt };
+}
+function connectWaves(runs, paired, duration, token) {
+  const box = $("#waves"),
+    plots = $("#wave-plots"),
+    slider = $("#shared-time");
+  const status = $("#wave-status"),
+    readout = $("#wave-readout");
+  const colors = [
+    "#65e6c4",
+    "#c3a4ff",
+    "#ffc479",
+    "#72c8ff",
+    "#ff97b7",
+    "#d5eb77",
+    "#ff9464",
+    "#acbddd",
+  ];
+  const two = runs.length === 2;
+  const [a, b] = runs.map((r) => r.info);
+  const indices = runs.map((r) => new Map(r.info.ids.map((id, i) => [id, i])));
+  const cell = (id) => data().index[id] || {};
+  const types = [
+    ...new Set(paired.map((id) => cell(id).type).filter(Boolean)),
+  ].sort();
+  $("#wave-filter").innerHTML = options(
+    [
+      ["", "All somas"],
+      ["E", "Excitatory"],
+      ["I", "Inhibitory"],
+      ...types.map((t) => ["type:" + t, t]),
+    ],
+    "",
+  );
+  let ids,
+    mode = "Heatmap",
+    start = 0,
+    end = duration,
+    samples,
+    pending,
+    timer,
+    version = 0;
+  let pins = paired.includes(selected()) ? [selected()] : [];
+  const traces = new Map();
+  slider.max = duration;
+  const dispose = () => {
+    clearTimeout(timer);
+    pending?.abort();
+    observer.disconnect();
+  };
+  box.addEventListener("studio-dispose", dispose);
+  const observer = new ResizeObserver(() => draw());
+  observer.observe(plots);
+  const position = (t, w) =>
+    plotLeft + ((t - start) / (end - start)) * plotWidth(w);
+  const nearest = (times, t) => {
+    let lo = 0,
+      hi = times.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (times[mid] < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo && t - times[lo - 1] < times[lo] - t ? lo - 1 : lo;
+  };
+  function filter() {
+    const kind = $("#wave-filter").value,
+      sort = $("#wave-sort").value;
+    ids = paired.filter(
+      (id) =>
+        !kind ||
+        (kind.startsWith("type:")
+          ? cell(id).type === kind.slice(5)
+          : cell(id).ei === kind),
+    );
+    const score = (id) =>
+      sort === "first"
+        ? (a.first[id] ?? Infinity)
+        : sort === "count"
+          ? -a.counts[id]
+          : sort === "change"
+            ? -Math.abs(b.counts[id] - a.counts[id])
+            : 0;
+    ids.sort(
+      (x, y) =>
+        (sort === "type"
+          ? (cell(x).type || "").localeCompare(cell(y).type || "")
+          : score(x) - score(y)) || x.localeCompare(y),
+    );
+    $("#wave-count").textContent =
+      fmt(ids.length) + (two ? " matched" : " recorded") + " somas";
+    $("#wave-add").innerHTML = options(
+      [
+        ["", "＋ Add soma to overlay"],
+        ...ids.map((id) => [id, (cell(id).type || "") + " · " + id]),
+      ],
+      "",
+    );
+    pins = pins.filter((id) => ids.includes(id));
+    if (!pins.length && ids.length) pins.push(ids[0]);
+    refresh();
+  }
+  function pin(id) {
+    if (!pins.includes(id)) {
+      if (pins.length === colors.length)
+        return toast("Remove a soma before adding another (8 maximum).");
+      pins.push(id);
+    }
+    mode = "Overlay";
+    refresh();
+  }
+  function chips() {
+    $("#wave-chips").innerHTML = pins
+      .map(
+        (id, i) =>
+          `<button class="btn small mono" style="color:${colors[i]}" data-pin="${esc(id)}" title="Remove from overlay">${esc(id)} ×</button>`,
+      )
+      .join("");
+    for (const el of box.querySelectorAll("[data-pin]"))
+      el.onclick = () => {
+        pins = pins.filter((id) => id !== el.dataset.pin);
+        refresh();
+      };
+  }
+  function sync() {
+    slider.value = state.time;
+    $("#compare-time").textContent = fmt(state.time) + " ms";
+    for (const canvas of plots.querySelectorAll("canvas")) {
+      const bar = canvas.nextElementSibling;
+      bar.hidden = state.time < start || state.time > end;
+      bar.style.left = position(state.time, canvas.clientWidth) + "px";
+    }
+  }
+  function graph(title, painter, detail) {
+    const node = document.createElement("div");
+    node.innerHTML = `<div class="wave-title">${esc(title)}</div><div class="wave-plot"><canvas class="chart" aria-label="${esc(title)}"></canvas><i></i></div>`;
+    plots.append(node);
+    const canvas = node.querySelector("canvas");
+    canvas.paint = painter;
+    const fraction = (e) =>
+      clamp(
+        (e.clientX - canvas.getBoundingClientRect().left - plotLeft) /
+          plotWidth(canvas.clientWidth),
+        0,
+        1,
+      );
+    const row = (e) =>
+      clamp(
+        Math.floor(
+          ((e.clientY - canvas.getBoundingClientRect().top - 14) /
+            (canvas.clientHeight - 36)) *
+            ids.length,
+        ),
+        0,
+        ids.length - 1,
+      );
+    let drag;
+    canvas.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      canvas.setPointerCapture(e.pointerId);
+      drag = { x: e.clientX, start, end };
+    };
+    canvas.onpointermove = (e) => {
+      if (drag && Math.abs(e.clientX - drag.x) > 3) {
+        drag.moved = true;
+        const span = drag.end - drag.start;
+        setRange(
+          drag.start -
+            ((e.clientX - drag.x) * span) / plotWidth(canvas.clientWidth),
+          span,
+        );
+      } else if (!drag)
+        readout.textContent = detail(
+          start + fraction(e) * (end - start),
+          row(e),
+        );
+    };
+    canvas.onpointerup = (e) => {
+      if (drag && !drag.moved) {
+        state.time = start + fraction(e) * (end - start);
+        sync();
+        if (mode === "Heatmap") pin(ids[row(e)]);
+      }
+      drag = null;
+    };
+    canvas.onpointercancel = () => (drag = null);
+    canvas.onwheel = (e) => {
+      e.preventDefault();
+      const span = clamp(
+        (end - start) * Math.exp(clamp(e.deltaY, -300, 300) * 0.003),
+        Math.min(duration, (10 * a.duration) / Math.max(1, a.samples - 1)),
+        duration,
+      );
+      setRange(start + fraction(e) * (end - start - span), span);
+    };
+  }
+  function draw() {
+    for (const canvas of plots.querySelectorAll("canvas")) {
+      const surface = canvasSize(canvas);
+      if (surface) canvas.paint(surface);
+    }
+    sync();
+  }
+  function setRange(left, span) {
+    start = clamp(left, 0, duration - span);
+    end = start + span;
+    $("#wave-reset").disabled = span >= duration;
+    draw();
+    if (mode !== "Overlay") {
+      pending?.abort();
+      clearTimeout(timer);
+      timer = setTimeout(refresh, 220);
+    }
+  }
+  function stimulusBands(surface, only) {
+    const x = drawTimeAxis(surface, { start, end }, 12, null);
+    runs.forEach(({ info }, i) => {
+      if (only != null && only !== i) return;
+      const stim = stimulusWindow(info);
+      for (const band of [stim, stim?.field]) {
+        if (!band) continue;
+        const l = x(clamp(band.start, start, end)),
+          r = x(clamp(band.end, start, end));
+        surface.ctx.fillStyle =
+          band === stim?.field || band.label === "Field"
+            ? "#72cffc"
+            : "#f7c477";
+        surface.ctx.fillRect(
+          l,
+          1 + i * 6 + (band === stim?.field ? 3 : 0),
+          r - l,
+          2,
+        );
+      }
+    });
+    return x;
+  }
+
+  function heat(sample, k) {
+    const { rows, times } = sample;
+    const tile = document.createElement("canvas");
+    tile.width = times.length;
+    tile.height = Math.min(ids.length, 2048);
+    const ctx = tile.getContext("2d");
+    const palette = document.createElement("canvas");
+    palette.width = 116;
+    const pc = palette.getContext("2d");
+    for (let i = 0; i <= 115; i++) {
+      pc.fillStyle = voltageColor(i - 85);
+      pc.fillRect(i, 0, 1, 1);
+    }
+    const lut = new Uint32Array(pc.getImageData(0, 0, 116, 1).data.buffer);
+    const pixels = ctx.createImageData(tile.width, tile.height);
+    const packed = new Uint32Array(pixels.data.buffer);
+    const order = ids.map((id) => indices[k].get(id));
+    // Preserve peaks when multiple somas share one display row.
+    for (let y = 0; y < tile.height; y++) {
+      const from = Math.floor((y * ids.length) / tile.height),
+        to = Math.floor(((y + 1) * ids.length) / tile.height);
+      for (let x = 0; x < rows.length; x++) {
+        let peak = -Infinity;
+        for (let j = from; j < to; j++)
+          peak = Math.max(peak, rows[x][order[j]]);
+        packed[y * tile.width + x] = lut[clamp(Math.round(peak + 85), 0, 115)];
+      }
+    }
+    ctx.putImageData(pixels, 0, 0);
+    const stimulus = runs[k].info.stimulus;
+    const field = stimulus?.field_v_m;
+    const caption = [
+      runs[k].label,
+      runs[k].id.slice(0, 8),
+      field && fieldLabel(field),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    graph(
+      caption,
+      (surface) => {
+        const { ctx, w, h } = surface,
+          x = stimulusBands(surface, k);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(plotLeft, 14, plotWidth(w), h - 36);
+        ctx.clip();
+        ctx.imageSmoothingEnabled = tile.height > h - 36;
+        const half = (sample.dt * sample.step) / 2;
+        const l = x(times[0] - half),
+          r = x(times.at(-1) + half);
+        ctx.drawImage(tile, l, 14, r - l, h - 36);
+        ctx.restore();
+        const stride = Math.max(1, Math.ceil((ids.length * 18) / (h - 36)));
+        for (let i = 0; i < ids.length; i += stride) {
+          const byType = $("#wave-sort").value === "type";
+          const label = (byType && cell(ids[i]).type) || String(i + 1);
+          if (byType && i && label === cell(ids[i - stride]).type) continue;
+          ctx.fillText(label, 5, 18 + ((i + 0.5) * (h - 36)) / ids.length, 36);
+        }
+      },
+      (t, i) =>
+        [
+          cell(ids[i]).type,
+          ids[i],
+          ...samples.map((s, n) => {
+            const j = nearest(s.times, t);
+            return (
+              runs[n].label +
+              " " +
+              s.rows[j][indices[n].get(ids[i])] +
+              " mV @ " +
+              fmt(s.times[j]) +
+              " ms"
+            );
+          }),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+    );
+  }
+  function lines(series) {
+    graph(
+      mode === "Population"
+        ? "Mean membrane potential · shaded 10th–90th percentile"
+        : "Membrane potential · mV",
+      (surface) => {
+        const { ctx, h, w } = surface,
+          x = stimulusBands(surface);
+        let min = Infinity,
+          max = -Infinity;
+        for (const s of series)
+          for (let j = 0; j < s.t.length; j++) {
+            if (s.t[j] < start || s.t[j] > end) continue;
+            min = Math.min(min, s.lo?.[j] ?? s.v[j]);
+            max = Math.max(max, s.hi?.[j] ?? s.v[j]);
+          }
+        if (!Number.isFinite(min)) return;
+        const step = Math.max(
+          0.1,
+          10 ** Math.floor(Math.log10(Math.max(0.1, max - min) / 4)),
+        );
+        min = Math.floor(min / step) * step - step;
+        max = Math.ceil(max / step) * step + step;
+        const y = (v) => 14 + ((max - v) / (max - min)) * (h - 36);
+        for (let i = 0; i <= 4; i++) {
+          const v = min + ((max - min) * i) / 4;
+          ctx.fillText(fmt(+v.toFixed(2)), 2, y(v) + 4, 39);
+          ctx.fillStyle = "#a1b1c5";
+          ctx.fillRect(plotLeft, y(v), plotWidth(w), 0.15);
+        }
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(plotLeft, 12, plotWidth(w), h - 34);
+        ctx.clip();
+        for (const s of series) {
+          const first = Math.max(0, nearest(s.t, start) - 1),
+            last = Math.min(s.t.length - 1, nearest(s.t, end) + 1);
+          if (s.lo) {
+            ctx.beginPath();
+            for (let j = first; j <= last; j++)
+              ctx.lineTo(x(s.t[j]), y(s.lo[j]));
+            for (let j = last; j >= first; j--)
+              ctx.lineTo(x(s.t[j]), y(s.hi[j]));
+            ctx.fillStyle = s.color + "30";
+            ctx.fill();
+          }
+          ctx.beginPath();
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash(s.dashed ? [6, 4] : []);
+          for (let j = first; j <= last; j++) ctx.lineTo(x(s.t[j]), y(s.v[j]));
+          ctx.stroke();
+        }
+        ctx.restore();
+      },
+      (t) =>
+        fmt(t) +
+        " ms · " +
+        series
+          .map((s) => s.label + " " + fmt(s.v[nearest(s.t, t)]) + " mV")
+          .join(" · "),
+    );
+  }
+  function population(sample, k) {
+    const order = ids.map((id) => indices[k].get(id));
+    const lo = [],
+      hi = [],
+      v = [];
+    for (const row of sample.rows) {
+      const sorted = order.map((i) => row[i]).sort((a, b) => a - b);
+      const quantile = (p) => {
+        const j = (sorted.length - 1) * p;
+        return (
+          sorted[Math.floor(j)] +
+          (j % 1) * (sorted[Math.ceil(j)] - sorted[Math.floor(j)])
+        );
+      };
+      lo.push(quantile(0.1));
+      hi.push(quantile(0.9));
+      v.push(sorted.reduce((x, y) => x + y, 0) / order.length);
+    }
+    return {
+      t: sample.times,
+      v,
+      lo,
+      hi,
+      label: runs[k].label,
+      color: colors[k],
+    };
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    const turn = ++version;
+    pending?.abort();
+    pending = new AbortController();
+    const { signal } = pending;
+    const overlay = mode === "Overlay",
+      heatmap = mode === "Heatmap";
+    for (const el of page.querySelectorAll("[data-wave]"))
+      el.setAttribute("aria-pressed", el.dataset.wave === mode);
+    plots.replaceChildren();
+    plots.classList.toggle("paired", two && heatmap);
+    chips();
+    $("#wave-scale").innerHTML =
+      (heatmap
+        ? '<span class="voltage-range">−85 <i></i> +30 mV</span>'
+        : two
+          ? overlay
+            ? "A solid · B dashed"
+            : '<span style="color:#65e6c4">Run A</span><span style="color:#c3a4ff">Run B</span>'
+          : "Run A") +
+      '<span class="muted">Stimulus bars' +
+      (two && !heatmap ? " · A above B" : "") +
+      '</span><span style="color:var(--amber)">Clamp</span><span style="color:var(--cyan)">Field</span>';
+    readout.textContent = heatmap
+      ? "Hover to inspect · Click a row to overlay its trace"
+      : "Hover for voltages · Click to move the cursor";
+    if (!ids.length || (overlay && !pins.length)) {
+      readout.textContent = "";
+      status.textContent = ids.length
+        ? "Add a soma below to compare traces."
+        : "No matching cells. Change the filter or recording.";
+      return;
+    }
+    status.textContent = "Loading " + mode.toLowerCase() + "…";
+    try {
+      if (overlay) {
+        const series = await Promise.all(
+          pins.flatMap((id, i) =>
+            runs.map(async ({ id: run, label }, k) => {
+              const key = run + ":" + id;
+              if (!traces.has(key)) {
+                const response = await fetch(
+                  resultUrl(run, "trace") +
+                    "?full=1&cell=" +
+                    encodeURIComponent(id),
+                  { signal },
+                );
+                if (!response.ok) throw Error("Could not load trace.");
+                const trace = await response.json();
+                if (!trace.recorded) throw Error("Trace unavailable.");
+                if (traces.size >= 16)
+                  traces.delete(traces.keys().next().value);
+                traces.set(key, trace);
+              }
+              return {
+                ...traces.get(key),
+                color: colors[i],
+                dashed: k === 1,
+                label: label + " …" + id.slice(-6),
+              };
+            }),
+          ),
+        );
+        if (turn !== version || token !== epoch) return;
+        lines(series);
+        status.textContent =
+          "Full traces · " + pins.length + " of 8 somas selected";
+      } else {
+        const key = start + ":" + end;
+        if (samples?.key !== key) {
+          const loaded = await Promise.all(
+            runs.map((r) => sampleSomas(r.id, r.info, start, end, signal)),
+          );
+          if (turn !== version || token !== epoch) return;
+          samples = loaded;
+          samples.key = key;
+        }
+        if (heatmap) samples.forEach(heat);
+        else lines(samples.map(population));
+        status.textContent =
+          samples
+            .map(
+              (s, i) =>
+                runs[i].label +
+                " · " +
+                (s.step === 1
+                  ? "all samples"
+                  : "every " + s.step + " samples") +
+                " (" +
+                fmt(s.dt * s.step) +
+                " ms)",
+            )
+            .join(" · ") +
+          (heatmap && ids.length > 2048 ? " · Peak per group of rows" : "");
+      }
+      status.textContent += " · Scroll to zoom · Drag to pan";
+      draw();
+    } catch (error) {
+      if (!signal.aborted && turn === version)
+        status.textContent = error.message + " Change view to retry.";
+    }
+  }
+  for (const el of page.querySelectorAll("[data-wave]"))
+    el.onclick = () => {
+      mode = el.dataset.wave;
+      if (mode === "Overlay" && pins.length < 2)
+        pins = [...new Set([...pins, ...ids.slice(0, 2)])].slice(0, 2);
+      refresh();
+    };
+  $("#wave-add").onchange = (e) => {
+    if (e.target.value) pin(e.target.value);
+    e.target.value = "";
+  };
+  $("#wave-filter").onchange = $("#wave-sort").onchange = filter;
+  $("#wave-reset").onclick = () => setRange(0, duration);
+  $("#wave-expand").onclick = (e) => {
+    const expanded = box.closest(".panel").classList.toggle("wave-expanded");
+    e.target.textContent = expanded ? "Collapse" : "Expand";
+  };
+  slider.oninput = () => {
+    state.time = +slider.value;
+    sync();
+  };
+  for (const el of page.querySelectorAll("[data-wave-id]"))
+    el.onclick = () => {
+      if (!ids.includes(el.dataset.waveId)) {
+        $("#wave-filter").value = "";
+        filter();
+      }
+      pin(el.dataset.waveId);
+      box.scrollIntoView({ block: "center" });
+    };
+  filter();
+}
 async function compare(token) {
   await listRuns(state.compareA, state.compareB);
   if (token !== epoch) return;
   const choices = runsFor();
-  if (choices.length < 2) {
+  if (!choices.length) {
     page.innerHTML =
       header("Compare", data().name) +
       panel(
         "Recorded runs",
-        '<div class="empty">Select a dataset with two completed runs.</div>',
+        '<div class="empty">Select a dataset with a completed run.</div>',
       );
     return;
   }
@@ -4064,25 +4663,26 @@ async function compare(token) {
   const a = keys.includes(state.compareA)
     ? state.compareA
     : keys.find((id) => id === state.dataset + "-published") || keys[0];
-  const b = keys.includes(state.compareB)
-    ? state.compareB
-    : keys.find((id) => id === state.dataset + "-downloaded") ||
-      keys.find((id) => id !== a);
-  const [left, right, settingsA, settingsB] = await Promise.all([
-    api(resultUrl(a, "overview")),
-    api(resultUrl(b, "overview")),
-    api(resultUrl(a, "summary.json")),
-    api(resultUrl(b, "summary.json")),
-  ]);
-  if (token !== epoch) return;
-  const paired = left.ids.filter((root) => Object.hasOwn(right.counts, root));
-  if (!paired.includes(selected()) && paired.length)
-    state.selected[state.dataset] = paired[0];
-  const root = selected();
-  const [traceA, traceB] = await Promise.all(
-    [a, b].map((id) => api(resultUrl(id, "trace") + "?cell=" + root)),
+  const b =
+    state.compareB === ""
+      ? ""
+      : keys.includes(state.compareB) && state.compareB !== a
+        ? state.compareB
+        : (keys.find((key) => key !== a) ?? "");
+  state.compareA = a;
+  state.compareB = b;
+  const runs = await Promise.all(
+    [a, b].filter(Boolean).map(async (id, i) => {
+      const [info, settings] = await Promise.all(
+        ["overview", "summary.json"].map((file) => api(resultUrl(id, file))),
+      );
+      return { id, info, settings, label: i ? "Run B" : "Run A" };
+    }),
   );
   if (token !== epoch) return;
+  const { info: left, settings: settingsA } = runs[0];
+  const { info: right, settings: settingsB } = runs[1] ?? runs[0];
+  const paired = left.ids.filter((id) => Object.hasOwn(right.counts, id));
   const duration = Math.min(left.duration, right.duration);
   state.time = Math.min(state.time, duration);
   const identical =
@@ -4091,6 +4691,7 @@ async function compare(token) {
     [a, left],
     [b, right],
   ]
+    .slice(0, runs.length)
     .map(([id, x]) =>
       panel(
         esc(nameFor(id)),
@@ -4123,11 +4724,15 @@ async function compare(token) {
   const comparableFields = [
     ["Simulation duration (ms)", (x) => x.duration_ms],
     ["Current (nA)", (x) => x.stimulus?.amplitude_na],
+    ["Field XYZ (V/m)", (x) => x.stimulus?.field_v_m?.join(", ")],
     ["Field onset (ms)", (x) => x.stimulus?.field_onset_ms],
     ["Field duration (ms)", (x) => x.stimulus?.field_duration_ms],
     ["Stimulus onset (ms)", (x) => x.stimulus?.onset_ms],
     ["Pulse width (ms)", (x) => x.stimulus?.duration_ms],
-    ["Target compartments per cell", (x) => x.compartment_counts?.target_per_cell],
+    [
+      "Target compartments per cell",
+      (x) => x.compartment_counts?.target_per_cell,
+    ],
     ["Timestep (ms)", (x) => x.dt_ms],
     [
       "Contact weight (µS)",
@@ -4142,9 +4747,13 @@ async function compare(token) {
     ([, get]) => get(settingsA) !== get(settingsB),
   );
   page.innerHTML =
-    header("Compare", `${data().name} · ${fmt(paired.length)} matched cells`) +
-    `<div class="stack">${panel("Select recordings", `<div class="panel-body compare-recordings">${selectResult("compare-a", "Run A", choices, a)}${selectResult("compare-b", "Run B", choices, b)}</div>`)}
-    <div class="compare-grid">${summaryRows}</div>
+    header(
+      "Compare",
+      `${data().name} · ${fmt(paired.length)} ${b ? "matched" : "recorded"} cells · 0–${duration} ms${b && !identical ? " · Stimulus settings differ" : ""}`,
+    ) +
+    `<div class="stack">${panel("Select recordings", `<div class="panel-body compare-recordings">${selectResult("compare-a", "Run A", choices, a)}${selectResult("compare-b", "Run B", [{ id: "", title: "None · Compare within A" }, ...choices.filter((r) => r.id !== a)], b)}</div>`)}
+    ${paired.length ? voltageComparison(Boolean(b)) : '<p class="notice">No shared soma IDs. Choose another recording or set Run B to None.</p>'}
+    <div class="${b ? "compare-grid" : ""}">${summaryRows}</div>
     ${
       differences.length
         ? panel(
@@ -4154,39 +4763,28 @@ async function compare(token) {
           )
         : ""
     }
-    <div class="layout">
-    <div class="stack">${panel(
-      "Aligned soma voltage",
-      `<div class="panel-body"><div class="mono">${root}</div>
-      <p class="notice ${identical ? "" : "warning"}">${identical ? "Stimulus settings match." : "Stimulus settings differ."} Shared window 0–${duration} ms.</p></div>
-      <canvas id="compare-trace" class="chart" aria-label="Comparison voltage traces"></canvas>
-      <div class="transport"><input id="shared-time" type="range" aria-label="Shared time cursor" min="0" max="${duration}" step=".1" value="${state.time}"><span id="compare-time" class="mono time"></span></div>`,
-      '<div class="key"><span style="--key:#61e4c3">Run A</span><span style="--key:#c3a4ff">Run B</span></div>',
-    )}</div>
-    ${panel(
-      "Rank matched cells",
-      `<div class="panel-body"><select id="compare-metric" aria-label="Comparison metric">${options(
-        [
-          ["spikes", "Spike count change"],
-          ["latency", "First-spike latency change"],
-        ],
-        latency ? "latency" : "spikes",
-      )}</select>
+    ${
+      !b
+        ? ""
+        : panel(
+            "Rank matched cells",
+            `<div class="panel-body"><select id="compare-metric" aria-label="Comparison metric">${options(
+              [
+                ["spikes", "Spike count change"],
+                ["latency", "First-spike latency change"],
+              ],
+              latency ? "latency" : "spikes",
+            )}</select>
       <p class="notice">${latency ? "First-spike time difference in ms for cells that fired in both runs." : "Difference B − A across each run’s full duration."}</p>
-      ${ranking.map(([id, delta]) => `<button class="partner" data-select="${id}"><span class="mono">${id}</span><span class="count">${delta > 0 ? "+" : ""}${latency ? delta.toFixed(2) : delta}</span></button>`).join("") || '<p class="notice">No matched cells for this metric.</p>'}</div>`,
-    )}</div></div>`;
-  const redraw = () => {
-    paintTrace($("#compare-trace"), [traceA, traceB], duration, state.time);
-    $("#compare-time").textContent = state.time.toFixed(1) + " ms";
-  };
-  $("#shared-time").oninput = (e) => {
-    state.time = Number(e.target.value);
-    redraw();
-  };
-  $("#compare-metric").onchange = (e) => {
-    state.compareMetric = e.target.value;
-    render();
-  };
+      ${ranking.map(([id, delta]) => `<button class="partner" data-wave-id="${id}"><span class="mono">${id}</span><span class="count">${delta > 0 ? "+" : ""}${latency ? delta.toFixed(2) : delta}</span></button>`).join("") || '<p class="notice">No matched cells for this metric.</p>'}</div>`,
+          )
+    }</div>`;
+  if (paired.length) connectWaves(runs, paired, duration, token);
+  if (b)
+    $("#compare-metric").onchange = (e) => {
+      state.compareMetric = e.target.value;
+      render();
+    };
   $("#compare-a").onchange = (e) => {
     state.compareA = e.target.value;
     render();
@@ -4195,8 +4793,6 @@ async function compare(token) {
     state.compareB = e.target.value;
     render();
   };
-  hookSelects();
-  redraw();
 }
 function catalogTabs(category) {
   return `<div class="catalog-tabs row" aria-label="Catalog sections">
@@ -4672,6 +5268,7 @@ async function catalog(token) {
   };
 }
 async function render() {
+  $("#waves")?.dispatchEvent(new Event("studio-dispose"));
   const token = ++epoch;
   clearSomaPick();
   stopReplay();
