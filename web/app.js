@@ -3782,13 +3782,52 @@ function replaySetup(run, info, summary, datasetName) {
     Number.isFinite(value) ? `${value}${unit ? " " + unit : ""}` : "";
   const count = (value) => Number.isFinite(value) ? fmt(value) : "";
   const list = (values) => values?.length ? values.join(", ") : "";
+  const facts = rows => rows
+    .filter(([, value]) => value !== "" && value != null)
+    .map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`)
+    .join("");
   const section = (title, rows) => {
-    const facts = rows.filter(([, value]) => value !== "" && value != null);
-    if (!facts.length) return "";
-    return `<section><h3>${esc(title)}</h3><dl class="runtime-facts">${facts
-      .map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`)
-      .join("")}</dl></section>`;
+    const body = facts(rows);
+    return body ? `<section><h3>${esc(title)}</h3><dl class="runtime-facts">${body}</dl></section>` : "";
   };
+  const duration = summary?.duration_ms ?? info.duration ?? spec.duration;
+  const vector = stimulus.field_v_m ?? spec.field_v_m;
+  const onset = stimulus.onset_ms ?? stimulus.delay_ms ?? spec.onset;
+  const pulse = stimulus.duration_ms ?? spec.pulse;
+  const fieldStart = stimulus.field_onset_ms ?? spec.field_onset;
+  const fieldWidth = stimulus.field_duration_ms ?? spec.field_pulse;
+  const baseline = spec.baseline || (!vector && target?.length === 0);
+  const methods = [];
+  if (!baseline && (vector ? fieldStart != null || fieldWidth != null : target?.length || onset != null)) {
+    methods.push({
+      name: "Current injection", label: "Clamp", color: "amber", start: onset, width: pulse,
+      rows: [["Current", number(stimulus.amplitude_na ?? spec.amplitude, "nA")], ["Target IDs", list(target)]],
+    });
+  }
+  if (!baseline && vector) {
+    const magnitude = Math.hypot(...vector);
+    methods.push({
+      name: "Extracellular field", label: "Field", color: "cyan",
+      start: fieldStart ?? onset, width: fieldWidth ?? pulse,
+      rows: [["Strength", magnitude ? number(Number(magnitude.toPrecision(5)), "V/m") : zeroFieldLabel],
+        ["XYZ (V/m)", list(vector)], ["Targets", "All simulated cells"]],
+    });
+  }
+  const timeline = methods.map(({label, color, start, width}) => {
+    if (!(duration > 0 && Number.isFinite(start) && Number.isFinite(width))) return "";
+    const end = Number((start + width).toFixed(8));
+    const percent = t => Math.min(100, Math.max(0, t / duration * 100));
+    const range = start === 0 && end === duration ? "Full simulation" : `${start}–${end} ms`;
+    return `<div class="stim-band" style="--band:var(--${color})"><strong>${label}</strong>
+      <div class="stim-track"><span class="stim-range" style="left:${percent(start)}%;width:${percent(end)-percent(start)}%"></span></div>
+      <small>${range}</small></div>`;
+  }).join("");
+  const cards = methods.map(({name, color, start, width, rows}) =>
+    `<div class="setup-method"><h4 style="color:var(--${color})">${name}</h4>
+      <dl class="runtime-facts">${facts([["Onset", number(start, "ms")], ["Duration", number(width, "ms")], ...rows])}</dl></div>`
+  ).join("");
+  const stimulation = `<section><h3>Stimulation</h3>${timeline}
+    <div class="setup-methods">${cards || (baseline ? "Baseline · No stimulation" : "Stimulation settings unavailable")}</div></section>`;
   const modelSettings = summary?.point_model_parameters ?? recordedModel.overrides ?? run?.model_overrides ?? {};
   const overrides = Object.entries(modelSettings).map(([key, value]) => [
     key.replaceAll("_", " "), typeof value === "boolean" ? (value ? "On" : "Off") : value,
@@ -3798,46 +3837,32 @@ function replaySetup(run, info, summary, datasetName) {
     : spec.weight);
   const threads = summary?.threads ?? spec.threads;
   const runtime = run?.runtime_versions;
-  return section("Model and protocol", [
+  return section("Simulation", [
+    ["Duration", number(duration, "ms")],
     ["Dataset", run?.dataset_name ?? datasetName],
-    ["Dataset revision", run?.dataset_revision ?? number(summary?.connectivity_materialization)],
     ["Model", recordedModel.name ?? run?.model_name ?? summary?.biophysics_profile ??
       (summary?.modeldb_id ? `ModelDB ${summary.modeldb_id}` : "")],
-    ["Model revision", recordedModel.revision ?? run?.model_revision],
-    ...(run?.source_revision ? [["Pinned source", run.source_revision]] : []),
-    ["Model runtime", recordedModel.runtime ?? run?.model_runtime],
-    ["Simulation duration", number(summary?.duration_ms ?? info.duration, "ms")],
-    ["Field XYZ", stimulus.field_v_m ? fieldLabel(stimulus.field_v_m) + " · all cells" : ""],
-    ["Stimulation", spec.baseline ? "Baseline" : ""],
-    ...(!spec.baseline && (!stimulus.field_v_m || stimulus.field_onset_ms != null) ? [
-      ["Clamp targets", list(target)],
-      ["Current", number(stimulus.amplitude_na ?? spec.amplitude, "nA")],
-      ["Clamp onset", number(stimulus.onset_ms ?? stimulus.delay_ms ?? spec.onset, "ms")],
-      ["Clamp duration", number(stimulus.duration_ms ?? spec.pulse, "ms")],
-    ] : []),
-    ...(stimulus.field_v_m ? [
-      ["Field onset", number(stimulus.field_onset_ms ?? stimulus.onset_ms, "ms")],
-      ["Field duration", number(stimulus.field_duration_ms ?? stimulus.duration_ms, "ms")],
-    ] : []),
+    ["Temperature", number(summary?.temperature_c ?? summary?.point_model_parameters?.temperature_c ?? spec.simulation_temperature_c, "°C")],
+    ["Initial voltage", number(summary?.v_init_mv ?? summary?.point_model_parameters?.initial_voltage_mv, "mV")],
+  ]) + stimulation + section("Synapses", [
     ["Synaptic conductance", number(conductance, "µS")],
     ["Synaptic delay", number(synapse.delay_ms ?? summary?.synaptic_delay_ms, "ms")],
     ["Synaptic rise time", number(synapse.rise_ms ?? summary?.synaptic_tau1_ms, "ms")],
     ["Synaptic decay time", number(synapse.decay_ms ?? summary?.synaptic_tau2_ms, "ms")],
-  ]) + section("Network and recording", [
+  ]) + section("Network and integration", [
     ["Simulated cells", count(summary?.neurons ?? spec.simulate?.length)],
     ["Recorded cells", count(info.ids.length)],
     ["Synaptic contacts", count(summary?.anatomical_contact_count ?? summary?.simulated_contacts ?? run?.topology?.retained)],
     ["Compartment grid", spec.compartment_grid === "full_d_lambda" ? "Full d_lambda (100 Hz)" : null],
-    ["Simulation temperature (°C)", summary?.temperature_c ?? spec.simulation_temperature_c],
     ["Target compartments per cell", count(summary?.compartment_counts?.target_per_cell ?? spec.compartments_per_cell)],
     ["Actual compartments", count(summary?.compartment_counts?.total ?? summary?.segments ?? run?.compartment_counts?.total)],
     ["Discretization", summary?.discretization],
     ["Integration step", number(summary?.dt_ms ?? run?.dt_ms, "ms")],
+  ]) + section("Recording", [
     ["Recording interval", number(summary?.record_interval_ms ?? summary?.record_dt_ms ?? run?.record_interval_ms, "ms")],
     ["Recording samples", count(info.samples)],
     ["Recorded cell skeleton IDs", list(info.branches)],
-    ["Temperature", number(summary?.temperature_c ?? summary?.point_model_parameters?.temperature_c, "°C")],
-    ["Initial voltage", number(summary?.v_init_mv ?? summary?.point_model_parameters?.initial_voltage_mv, "mV")],
+    ["Propagation video", info.propagation_video ? `${fmt(info.propagation_video.frames)} frames` : ""],
   ]) + section("Execution", [
     ["Solver", summary?.solver],
     ["NEURON version", runtime?.neuron ?? summary?.neuron_version ?? summary?.solver_version],
@@ -3846,8 +3871,12 @@ function replaySetup(run, info, summary, datasetName) {
     ["Threads per rank", count(spec.layout?.threads_per_rank ?? threads)],
     ["Slurm job", run?.job_id],
     ["Wall time", wallTime(run).replace(/^Wall time /, "")],
-    ["Propagation video", info.propagation_video ? `${fmt(info.propagation_video.frames)} frames` : ""],
     ["Sweep variant", run?.sweep ? `${run.sweep.variant} of ${run.sweep.total}` : ""],
+  ]) + section("Dataset and model versions", [
+    ["Dataset revision", run?.dataset_revision ?? number(summary?.connectivity_materialization)],
+    ["Model revision", recordedModel.revision ?? run?.model_revision],
+    ["Pinned source", run?.source_revision],
+    ["Model runtime", recordedModel.runtime ?? run?.model_runtime],
   ]) + section(summary?.point_model_parameters ? "Model parameters" : "Model overrides", overrides);
 }
 
