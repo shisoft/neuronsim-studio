@@ -3772,7 +3772,7 @@ function selectResult(id, label, choices, active) {
     active,
   )}</select></label>`;
 }
-function replaySetup(run, info, summary, datasetName) {
+function recordedSettings(run, info, summary) {
   const spec = run?.experiment ?? {};
   const stimulus = summary?.stimulus ?? info.stimulus ?? {};
   const synapse = summary?.synapse_parameters ?? {};
@@ -3782,14 +3782,6 @@ function replaySetup(run, info, summary, datasetName) {
     Number.isFinite(value) ? `${value}${unit ? " " + unit : ""}` : "";
   const count = (value) => Number.isFinite(value) ? fmt(value) : "";
   const list = (values) => values?.length ? values.join(", ") : "";
-  const facts = rows => rows
-    .filter(([, value]) => value !== "" && value != null)
-    .map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`)
-    .join("");
-  const section = (title, rows) => {
-    const body = facts(rows);
-    return body ? `<section><h3>${esc(title)}</h3><dl class="runtime-facts">${body}</dl></section>` : "";
-  };
   const duration = summary?.duration_ms ?? info.duration ?? spec.duration;
   const vector = stimulus.field_v_m ?? spec.field_v_m;
   const onset = stimulus.onset_ms ?? stimulus.delay_ms ?? spec.onset;
@@ -3813,6 +3805,23 @@ function replaySetup(run, info, summary, datasetName) {
         ["XYZ (V/m)", list(vector)], ["Targets", "All simulated cells"]],
     });
   }
+  const modelSettings = summary?.point_model_parameters ?? recordedModel.overrides ?? run?.model_overrides ?? {};
+  const conductance = synapse.weight_us ?? (Number.isFinite(summary?.conductance_us)
+    ? Number((summary.conductance_us * (summary.weight_factor ?? 1)).toPrecision(12))
+    : spec.weight);
+  return { spec, synapse, recordedModel, number, count, list, duration, methods, baseline, modelSettings, conductance };
+}
+function replaySetup(run, info, summary, datasetName) {
+  const { spec, synapse, recordedModel, number, count, list, duration, methods, baseline, modelSettings, conductance } =
+    recordedSettings(run, info, summary);
+  const facts = rows => rows
+    .filter(([, value]) => value !== "" && value != null)
+    .map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`)
+    .join("");
+  const section = (title, rows) => {
+    const body = facts(rows);
+    return body ? `<section><h3>${esc(title)}</h3><dl class="runtime-facts">${body}</dl></section>` : "";
+  };
   const timeline = methods.map(({label, color, start, width}) => {
     if (!(duration > 0 && Number.isFinite(start) && Number.isFinite(width))) return "";
     const end = Number((start + width).toFixed(8));
@@ -3828,13 +3837,9 @@ function replaySetup(run, info, summary, datasetName) {
   ).join("");
   const stimulation = `<section><h3>Stimulation</h3>${timeline}
     <div class="setup-methods">${cards || (baseline ? "Baseline · No stimulation" : "Stimulation settings unavailable")}</div></section>`;
-  const modelSettings = summary?.point_model_parameters ?? recordedModel.overrides ?? run?.model_overrides ?? {};
   const overrides = Object.entries(modelSettings).map(([key, value]) => [
     key.replaceAll("_", " "), typeof value === "boolean" ? (value ? "On" : "Off") : value,
   ]);
-  const conductance = synapse.weight_us ?? (Number.isFinite(summary?.conductance_us)
-    ? Number((summary.conductance_us * (summary.weight_factor ?? 1)).toPrecision(12))
-    : spec.weight);
   const threads = summary?.threads ?? spec.threads;
   const runtime = run?.runtime_versions;
   return section("Simulation", [
@@ -4931,6 +4936,139 @@ function connectWaves(runs, paired, duration, token) {
     };
   filter();
 }
+function comparisonFacts({ id, info, settings: s }) {
+  const run = state.runList.find((entry) => entry.id === id);
+  const spec = run?.experiment ?? {};
+  const { methods, baseline, conductance, modelSettings } = recordedSettings(
+    run,
+    info,
+    s,
+  );
+  const clamp = methods.find((method) => method.label === "Clamp");
+  const field = methods.find((method) => method.label === "Field");
+  const stim = s.stimulus ?? info.stimulus ?? {};
+  const targets =
+    stim.cells ?? (stim.cell_id ? [stim.cell_id] : spec.stimulate);
+  const vector = stim.field_v_m ?? spec.field_v_m;
+  const synapse = s.synapse_parameters ?? {};
+  const facts = new Map([
+    [
+      "Stimulation",
+      baseline ? "Baseline" : methods.map((m) => m.name).join(" + ") || null,
+    ],
+    ["Clamp current (nA)", clamp && (stim.amplitude_na ?? spec.amplitude)],
+    ["Clamp onset (ms)", clamp?.start],
+    ["Clamp duration (ms)", clamp?.width],
+    ["Clamp target IDs", clamp && targets?.slice().sort().join(", ")],
+    ["Field XYZ (V/m)", field && vector.join(", ")],
+    ["Field onset (ms)", field?.start],
+    ["Field duration (ms)", field?.width],
+    [
+      "Model",
+      s.studio_model?.name ??
+        run?.model_name ??
+        s.biophysics_profile ??
+        spec.model,
+    ],
+    ["Model revision", s.studio_model?.revision ?? run?.model_revision],
+    [
+      "Dataset revision",
+      run?.dataset_revision ?? s.connectivity_materialization,
+    ],
+    ["Simulation duration (ms)", s.duration_ms ?? info.duration],
+    [
+      "Temperature (°C)",
+      s.temperature_c ??
+        modelSettings.temperature_c ??
+        spec.simulation_temperature_c,
+    ],
+    ["Initial voltage (mV)", s.v_init_mv ?? modelSettings.initial_voltage_mv],
+    ["Timestep (ms)", s.dt_ms ?? run?.dt_ms],
+    ["Contact weight (µS)", conductance],
+    ["Synaptic delay (ms)", synapse.delay_ms ?? s.synaptic_delay_ms],
+    ["Synaptic rise (ms)", synapse.rise_ms ?? s.synaptic_tau1_ms],
+    ["Synaptic decay (ms)", synapse.decay_ms ?? s.synaptic_tau2_ms],
+    [
+      "Target compartments per cell",
+      s.compartment_counts?.target_per_cell ?? spec.compartments_per_cell,
+    ],
+    ["Contacts", s.anatomical_contact_count ?? s.simulated_contacts],
+    [
+      "Simulated cells",
+      s.neurons ?? s.simulated_cells ?? spec.simulate?.length,
+    ],
+    [
+      "Recording interval (ms)",
+      s.record_interval_ms ?? s.record_dt_ms ?? run?.record_interval_ms,
+    ],
+    [
+      "Skeleton recordings",
+      info.branches?.length ? [...info.branches].sort().join(", ") : "None",
+    ],
+    ["Propagation video", info.propagation_video ? "On" : "Off"],
+    ["MPI ranks", s.mpi_ranks ?? spec.layout?.ranks],
+    [
+      "Threads per rank",
+      spec.layout?.threads_per_rank ?? s.threads ?? spec.threads,
+    ],
+  ]);
+  for (const [key, value] of Object.entries(modelSettings)) {
+    if (key === "temperature_c" || key === "initial_voltage_mv") continue;
+    facts.set(
+      "Model · " + key.replaceAll("_", " "),
+      typeof value === "object" ? JSON.stringify(value) : value,
+    );
+  }
+  return facts;
+}
+
+function comparisonPanel(runs) {
+  const facts = runs.map(comparisonFacts);
+  const two = runs.length === 2;
+  const labels = new Set(facts.flatMap((values) => [...values.keys()]));
+  const rows = [...labels]
+    .map((label) => {
+      const values = facts.map((values) => values.get(label) ?? null);
+      return { label, values, changed: two && values[0] !== values[1] };
+    })
+    .filter((row) => row.values.some((value) => value != null))
+    .sort((a, b) => Number(b.changed) - Number(a.changed));
+  const count = rows.filter((row) => row.changed).length;
+  const controls = two
+    ? `<div class="row"><span class="muted">${count ? `${count} ${count === 1 ? "difference" : "differences"}` : "All shown settings match"}</span>
+    ${count ? '<label class="row"><input type="checkbox" id="compare-changes">Differences only</label>' : ""}</div>`
+    : "";
+  const cards = runs
+    .map(
+      ({ id, label, info }, i) => `<section class="compare-card">
+    <div class="compare-card-title"><strong>${label}</strong>
+      <a class="btn small" href="${resultUrl(id, "summary.json")}" download>Run settings</a></div>
+    <div class="compare-name">${esc(nameFor(id))}</div>
+    <div class="stats">
+      <div><strong>${fmt(info.ids.length)}</strong><span>Recorded cells</span></div>
+      <div><strong>${fmt(Object.values(info.counts).reduce((sum, n) => sum + n, 0))}</strong><span>Soma spikes</span></div>
+    </div>
+    ${rows
+      .map(
+        ({
+          label,
+          values,
+          changed,
+        }) => `<div class="compare-fact${changed ? " changed" : ""}">
+      <span>${changed ? '<b title="Different setting" aria-label="Different setting">≠</b> ' : ""}${esc(label)}</span>
+      <strong>${esc(values[i] ?? "—")}</strong></div>`,
+      )
+      .join("")}
+  </section>`,
+    )
+    .join("");
+  return panel(
+    "Run settings",
+    `<div class="compare-settings ${two ? "compare-grid" : ""}" style="--setting-rows:${rows.length + 3};--changed-rows:${count + 3}">${cards}</div>`,
+    controls,
+  );
+}
+
 async function compare(token) {
   const previous = $("#wave-plots");
   if (previous) previous.ariaBusy = "true";
@@ -4969,32 +5107,13 @@ async function compare(token) {
     }),
   );
   if (token !== epoch) return;
-  const { info: left, settings: settingsA } = runs[0];
-  const { info: right, settings: settingsB } = runs[1] ?? runs[0];
+  const { info: left } = runs[0];
+  const { info: right } = runs[1] ?? runs[0];
   const paired = left.ids.filter((id) => Object.hasOwn(right.counts, id));
   const duration = Math.min(left.duration, right.duration);
   state.time = Math.min(state.time, duration);
   const identical =
     JSON.stringify(left.stimulus) === JSON.stringify(right.stimulus);
-  const summaryRows = [
-    [a, left],
-    [b, right],
-  ]
-    .slice(0, runs.length)
-    .map(([id, x]) =>
-      panel(
-        esc(nameFor(id)),
-        `<div class="panel-body">
-    <div class="stats"><div><strong>${fmt(x.ids.length)}</strong><span>Recorded cells</span></div>
-    <div><strong>${fmt(Object.values(x.counts).reduce((sum, n) => sum + n, 0))}</strong><span>Soma spikes</span></div>
-    <div><strong>${x.duration}</strong><span>Duration · ms</span></div></div>
-    <p class="notice">${x.stimulus.field_v_m ? `${fieldLabel(x.stimulus.field_v_m)} · ${x.stimulus.field_duration_ms ?? x.stimulus.duration_ms} ms · all cells` : ""}
-    ${x.stimulus.field_onset_ms != null ? "<br>" : ""}
-    ${!x.stimulus.field_v_m || x.stimulus.field_onset_ms != null ? (x.stimulus.cells?.length === 0 ? "Baseline" : `${x.stimulus.amplitude_na ?? "—"} nA · ${x.stimulus.duration_ms ?? "—"} ms pulse · ${(x.stimulus.cells || [x.stimulus.cell_id]).length} targets`) : ""}</p>
-    <a class="btn small" href="${resultUrl(id, "summary.json")}" download>Run settings</a></div>`,
-      ),
-    )
-    .join("");
   const latency = state.compareMetric === "latency";
   const ranking = paired
     .filter(
@@ -5010,31 +5129,6 @@ async function compare(token) {
     ])
     .sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]))
     .slice(0, 9);
-  const comparableFields = [
-    ["Simulation duration (ms)", (x) => x.duration_ms],
-    ["Current (nA)", (x) => x.stimulus?.amplitude_na],
-    ["Field XYZ (V/m)", (x) => x.stimulus?.field_v_m?.join(", ")],
-    ["Field onset (ms)", (x) => x.stimulus?.field_onset_ms],
-    ["Field duration (ms)", (x) => x.stimulus?.field_duration_ms],
-    ["Stimulus onset (ms)", (x) => x.stimulus?.onset_ms],
-    ["Pulse width (ms)", (x) => x.stimulus?.duration_ms],
-    [
-      "Target compartments per cell",
-      (x) => x.compartment_counts?.target_per_cell,
-    ],
-    ["Timestep (ms)", (x) => x.dt_ms],
-    [
-      "Contact weight (µS)",
-      (x) => x.conductance_us ?? x.synapse_parameters?.weight_us,
-    ],
-    ["Contacts", (x) => x.anatomical_contact_count ?? x.simulated_contacts],
-    ["Simulated cells", (x) => x.neurons ?? x.simulated_cells],
-    ["MPI ranks", (x) => x.mpi_ranks],
-    ["Threads per rank", (x) => x.threads],
-  ];
-  const differences = comparableFields.filter(
-    ([, get]) => get(settingsA) !== get(settingsB),
-  );
   page.innerHTML =
     header(
       "Compare",
@@ -5042,16 +5136,7 @@ async function compare(token) {
     ) +
     `<div class="stack">${panel("Select recordings", `<div class="panel-body compare-recordings">${selectResult("compare-a", "Run A", choices, a)}${selectResult("compare-b", "Run B", [{ id: "", title: "None · Compare within A" }, ...choices.filter((r) => r.id !== a)], b)}</div>`)}
     ${paired.length ? voltageComparison(Boolean(b)) : '<p class="notice">No shared soma IDs. Choose another recording or set Run B to None.</p>'}
-    <div class="${b ? "compare-grid" : ""}">${summaryRows}</div>
-    ${
-      differences.length
-        ? panel(
-            "Run setting differences",
-            `<div class="table-wrap"><table><thead><tr><th>Setting</th><th>Run A</th><th>Run B</th></tr></thead>
-    <tbody>${differences.map(([label, get]) => `<tr><td>${label}</td><td>${esc(get(settingsA) ?? "—")}</td><td>${esc(get(settingsB) ?? "—")}</td></tr>`).join("")}</tbody></table></div>`,
-          )
-        : ""
-    }
+    ${comparisonPanel(runs)}
     ${
       !b
         ? ""
