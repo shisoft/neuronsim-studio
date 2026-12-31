@@ -4068,7 +4068,7 @@ function voltageComparison(two) {
     </div>
     <div class="transport"><input id="shared-time" type="range" aria-label="Shared time cursor" min="0" step="any"><span id="compare-time" class="mono time"></span></div>
     <output id="wave-readout" class="mono"></output>
-    <div class="wave-tools">
+    <div class="wave-tools" id="wave-selection" hidden>
       <select id="wave-add" aria-label="Add a soma to overlay"></select>
       <div id="wave-chips" class="row"></div>
     </div>
@@ -4555,7 +4555,8 @@ function connectWaves(runs, paired, duration, token) {
       el.setAttribute("aria-pressed", el.dataset.wave === mode);
     if (!refine) plots.replaceChildren();
     plots.classList.toggle("paired", two && heatmap);
-    chips();
+    $("#wave-selection").hidden = !overlay;
+    if (overlay) chips();
     $("#wave-scale").innerHTML =
       (heatmap
         ? '<span class="voltage-range">−85 <i></i> +30 mV</span>'
@@ -4574,7 +4575,7 @@ function connectWaves(runs, paired, duration, token) {
       plots.ariaBusy = "false";
       readout.textContent = "";
       status.textContent = ids.length
-        ? "Add a soma below to compare traces."
+        ? "Add a soma above to compare traces."
         : "No matching cells. Change the filter or recording.";
       return;
     }
