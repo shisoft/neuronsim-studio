@@ -5115,20 +5115,32 @@ async function compare(token) {
   const identical =
     JSON.stringify(left.stimulus) === JSON.stringify(right.stimulus);
   const latency = state.compareMetric === "latency";
+  const metric = latency ? "first" : "counts";
   const ranking = paired
-    .filter(
-      (id) =>
-        !latency ||
-        (Object.hasOwn(left.first, id) && Object.hasOwn(right.first, id)),
-    )
-    .map((id) => [
-      id,
-      latency
-        ? right.first[id] - left.first[id]
-        : right.counts[id] - left.counts[id],
-    ])
-    .sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]))
+    .filter(id => [left, right].every(run => Number.isFinite(run[metric][id])))
+    .map(id => ({ id, delta: right[metric][id] - left[metric][id] }))
+    .sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta))
     .slice(0, 9);
+  const metricValue = value => latency ? value.toFixed(2) : fmt(value);
+  const unit = latency ? "ms" : "spikes";
+  const rankedCells = ranking.length ? `
+    <div class="rank-table"><table aria-label="Ranked matched somas">
+      <thead><tr><th>#</th><th>Soma ID</th><th>Cell type</th><th>Polarity</th>
+        <th>Incoming</th><th>Outgoing</th><th>Run A (${unit})</th>
+        <th>Run B (${unit})</th><th>B − A (${unit})</th></tr></thead>
+      <tbody>${ranking.map(({ id, delta }, index) => {
+        const cell = data().index[id] ?? {};
+        const count = key => Number.isFinite(cell[key]) ? fmt(cell[key]) : "—";
+        return `<tr data-wave-id="${esc(id)}">
+          <td>${index + 1}</td>
+          <td><button class="mono" aria-label="Overlay soma ${esc(id)}">${esc(id)}</button></td>
+          <td>${esc(cell.type || "Unknown")}</td><td>${stimulusPolarity(cell)}</td>
+          <td>${count("incoming")}</td><td>${count("outgoing")}</td>
+          <td>${metricValue(left[metric][id])}</td><td>${metricValue(right[metric][id])}</td>
+          <td><strong>${delta > 0 ? "+" : ""}${metricValue(delta)}</strong></td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table></div>` : '<p class="notice">No matched cells for this metric.</p>';
   page.innerHTML =
     header(
       "Compare",
@@ -5149,8 +5161,8 @@ async function compare(token) {
               ],
               latency ? "latency" : "spikes",
             )}</select>
-      <p class="notice">${latency ? "First-spike time difference in ms for cells that fired in both runs." : "Difference B − A across each run’s full duration."}</p>
-      ${ranking.map(([id, delta]) => `<button class="partner" data-wave-id="${id}"><span class="mono">${id}</span><span class="count">${delta > 0 ? "+" : ""}${latency ? delta.toFixed(2) : delta}</span></button>`).join("") || '<p class="notice">No matched cells for this metric.</p>'}</div>`,
+      <p class="notice">${latency ? "First-spike times for cells that fired in both runs." : "Spike counts across each run’s full duration."} Largest absolute changes first. Select a row to overlay its traces.</p>
+      ${rankedCells}</div>`,
           )
     }</div>`;
   if (paired.length) connectWaves(runs, paired, duration, token);

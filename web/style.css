@@ -2336,3 +2336,12 @@ body:has(.wave-expanded) { overflow:hidden; }
   .panel:has(#compare-changes:checked) .compare-card { grid-row:span var(--changed-rows); }
   .compare-settings.compare-grid { row-gap:0; }
 }
+
+.rank-table { overflow-x:auto; margin-top:12px; }
+.rank-table table { font-variant-numeric:tabular-nums; }
+.rank-table tr[data-wave-id] { cursor:pointer; }
+.rank-table tr[data-wave-id]:is(:hover,:focus-within) { background:#183145; }
+.rank-table button { border:0; background:none; padding:0; color:var(--cyan); cursor:pointer; }
+.rank-table :is(th,td):nth-child(n+5) { text-align:right; }
+.rank-table :is(th,td):nth-child(7) { color:var(--accent); }
+.rank-table :is(th,td):nth-child(8) { color:#c3a4ff; }
