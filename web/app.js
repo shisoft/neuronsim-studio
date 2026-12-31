@@ -1894,6 +1894,8 @@ function sweepValues(values) {
     .map(([key, label, unit]) => `${label} ${values[key] ?? "native"}${unit ? ` ${unit}` : ""}`)
     .join(" · ");
 }
+// Re-rendering the stimulus panels must not restart a full-column measurement.
+const nativeCountsByDraft = new WeakMap();
 async function experiment(token) {
   const inventory = usableModels();
   if (archivedDataset() || !inventory.length) {
@@ -2068,7 +2070,7 @@ async function experiment(token) {
     </div>`)}
     <div ${inject ? "" : "hidden"}>${panel("Current injection",
       `<div class="panel-body stimulation">
-        ${inject ? `<div class="field-grid">
+        ${inject ? `<div class="field-grid clamp-parameters">
         ${parameter("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
         ${l23 ? "" : parameter("onset", "Clamp onset (ms)", spec.onset, 0, 1000, spec.dt_ms) +
           parameter("pulse", "Clamp duration (ms)", spec.pulse, spec.dt_ms, 1000, spec.dt_ms)}
@@ -2242,11 +2244,15 @@ async function experiment(token) {
     if (!key) return;
     let counts = null;
     try {
-      counts = await api("/api/compartment-default", {
-        dataset: spec.dataset,
-        cells: spec.simulate,
-      });
+      let cached = nativeCountsByDraft.get(spec);
+      if (cached?.key !== key) {
+        const pending = api("/api/compartment-default", { dataset: spec.dataset, cells: spec.simulate });
+        cached = { key, pending };
+        nativeCountsByDraft.set(spec, cached);
+      }
+      counts = await cached.pending;
     } catch {
+      if (nativeCountsByDraft.get(spec)?.key === key) nativeCountsByDraft.delete(spec);
       // Native discretization is still available if a preview cannot be measured.
     }
     if (token !== epoch || key !== compartmentSelection) return;
@@ -3979,7 +3985,9 @@ async function compare(token) {
     <div class="stats"><div><strong>${fmt(x.ids.length)}</strong><span>Recorded cells</span></div>
     <div><strong>${fmt(Object.values(x.counts).reduce((sum, n) => sum + n, 0))}</strong><span>Soma spikes</span></div>
     <div><strong>${x.duration}</strong><span>Duration · ms</span></div></div>
-    <p class="notice">${x.stimulus.field_v_m ? fieldLabel(x.stimulus.field_v_m) : (x.stimulus.amplitude_na ?? "—") + " nA"} · ${x.stimulus.duration_ms ?? "—"} ms pulse · ${(x.stimulus.cells || [x.stimulus.cell_id]).length} targets</p>
+    <p class="notice">${x.stimulus.field_v_m ? `${fieldLabel(x.stimulus.field_v_m)} · ${x.stimulus.field_duration_ms ?? x.stimulus.duration_ms} ms · all cells` : ""}
+    ${x.stimulus.field_onset_ms != null ? "<br>" : ""}
+    ${!x.stimulus.field_v_m || x.stimulus.field_onset_ms != null ? (x.stimulus.cells?.length === 0 ? "Baseline" : `${x.stimulus.amplitude_na ?? "—"} nA · ${x.stimulus.duration_ms ?? "—"} ms pulse · ${(x.stimulus.cells || [x.stimulus.cell_id]).length} targets`) : ""}</p>
     <a class="btn small" href="${resultUrl(id, "summary.json")}" download>Run settings</a></div>`,
       ),
     )

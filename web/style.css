@@ -2078,6 +2078,9 @@ th[aria-sort] .cell-sort span {
   color: #ffcf63;
   font-size: 13px;
 }
+@media (min-width: 1240px) {
+  .field-grid.clamp-parameters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .stimulus-switches {
   display: grid;
   gap: 8px;
