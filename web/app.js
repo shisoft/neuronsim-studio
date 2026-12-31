@@ -4062,7 +4062,10 @@ function voltageComparison(two) {
       <button class="btn small" id="wave-expand">Expand</button></div>
     </div>
     <div id="wave-scale" class="row"></div>
-    <div id="wave-plots"></div>
+    <div class="wave-stage">
+      <div id="wave-plots"></div>
+      <span id="wave-loading" role="status">Loading…</span>
+    </div>
     <div class="transport"><input id="shared-time" type="range" aria-label="Shared time cursor" min="0" step="any"><span id="compare-time" class="mono time"></span></div>
     <output id="wave-readout" class="mono"></output>
     <div class="wave-tools">
@@ -4568,13 +4571,15 @@ function connectWaves(runs, paired, duration, token) {
       ? "Hover to inspect · Click a row to overlay its trace"
       : "Hover for voltages · Click to move the cursor";
     if (!ids.length || (overlay && !pins.length)) {
+      plots.ariaBusy = "false";
       readout.textContent = "";
       status.textContent = ids.length
         ? "Add a soma below to compare traces."
         : "No matching cells. Change the filter or recording.";
       return;
     }
-    if (!refine) status.textContent = "Loading " + mode.toLowerCase() + "…";
+    plots.ariaBusy = "true";
+    if (!refine) status.textContent = "";
     try {
       if (overlay) {
         const series = await Promise.all(
@@ -4647,6 +4652,8 @@ function connectWaves(runs, paired, duration, token) {
     } catch (error) {
       if (!signal.aborted && turn === version)
         status.textContent = error.message + " Change view to retry.";
+    } finally {
+      if (turn === version && token === epoch) plots.ariaBusy = "false";
     }
   }
   for (const el of page.querySelectorAll("[data-wave]"))
@@ -4682,6 +4689,10 @@ function connectWaves(runs, paired, duration, token) {
   filter();
 }
 async function compare(token) {
+  const previous = $("#wave-plots");
+  if (previous) previous.ariaBusy = "true";
+  else page.innerHTML = header("Compare", data().name) +
+    panel("Soma voltage", '<div class="empty" role="status">Loading…</div>');
   await listRuns(state.compareA, state.compareB);
   if (token !== epoch) return;
   const choices = runsFor();

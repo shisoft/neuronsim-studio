@@ -2281,3 +2281,19 @@ body:has(.wave-expanded) { overflow:hidden; }
 #wave-scale .voltage-range { display:inline-flex; gap:7px; align-items:center; }
 .wave-tools select { padding-right:32px; }
 #wave-add { max-width:min(280px,100%); }
+.wave-stage { position:relative; }
+#wave-plots[aria-busy="true"]:empty { min-height:clamp(215px,30vh,420px); }
+#wave-plots.paired[aria-busy="true"]:empty { min-height:clamp(260px,36vh,500px); }
+#wave-loading {
+  display:none;
+  position:absolute;
+  top:50%;
+  left:50%;
+  transform:translate(-50%,-50%);
+  padding:6px 12px;
+  border-radius:6px;
+  background:var(--panel);
+  color:var(--text);
+  pointer-events:none;
+}
+#wave-plots[aria-busy="true"] + #wave-loading { display:block; }
