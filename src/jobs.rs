@@ -573,7 +573,9 @@ impl App {
         {
             return bad("Choose usable cells from the dataset");
         }
-        let sampled = roots.len() > 2048;
+        // Limit the interactive preview cost for dense proofread columns.
+        // The solver still builds the full cell selection at native resolution.
+        let sampled = roots.len() > 512;
         if sampled {
             roots.sort();
             roots = (0..64).map(|i| roots[i * (roots.len() - 1) / 63]).collect()
