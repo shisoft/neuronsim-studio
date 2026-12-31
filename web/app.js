@@ -2260,6 +2260,85 @@ async function experiment(token) {
     measuringCompartments = false;
     showCompartmentDefault();
   };
+  const plan = $("#stim-plan");
+  const ms = value => Number(value.toFixed(5));
+  const rangeText = (start, end) => `${ms(start)}–${ms(end)} ms`;
+  function band(label, key, width, color) {
+    if (sweep.active.duration || sweep.active[key] || sweep.active[width])
+      return `<div class="notice">${label} · timing varies by sweep</div>`;
+    const start = l23 ? 0 : spec[key], end = start + (l23 ? 1 : spec[width]);
+    if (!(spec.duration > 0 && start >= 0 && end > start)) return "";
+    if (end > spec.duration + 1e-9)
+      return `<div class="notice">${label} ends at ${ms(end)} ms, past the simulation.</div>`;
+    const handles = l23 ? "" : `
+      <i class="stim-grip start" data-action="start" title="Drag to adjust ${label.toLowerCase()} onset"></i>
+      <i class="stim-grip end" data-action="end" title="Drag to adjust ${label.toLowerCase()} end"></i>`;
+    return `<div class="stim-band" style="--band:${color}" data-start="${key}" data-width="${width}">
+      <strong>${label}</strong>
+      <div class="stim-track">
+        <div class="stim-range" style="left:${100*start/spec.duration}%;width:${100*(end-start)/spec.duration}%">
+          ${handles}
+        </div>
+      </div>
+      <small>${rangeText(start, end)}</small></div>`;
+  }
+
+  // Keep the captured element mounted during a drag. Re-estimate only on release.
+  let drag;
+  plan.onpointerdown = event => {
+    const range = event.target.closest(".stim-range");
+    if (!range || l23 || drag || submitting || event.button !== 0 || !event.isPrimary) return;
+    const row = range.closest(".stim-band");
+    const { start: key, width } = row.dataset;
+    const dt = spec.dt_ms;
+    const ticks = Math.round(spec.duration / dt);
+    if (!ticks) return;
+    event.preventDefault();
+    plan.setPointerCapture(event.pointerId);
+    drag = {
+      id: event.pointerId, range, row, key, width, dt, ticks,
+      action: event.target.dataset.action || "move",
+      x: event.clientX, pixels: range.parentElement.getBoundingClientRect().width,
+      onset: spec[key], duration: spec[width],
+    };
+    plan.dataset.dragging = drag.action;
+    clearTimeout(estimateTimer);
+    ++estimateRequest;
+    $("#launch").disabled = true;
+  };
+  plan.onpointermove = event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const { range, row, key, width, dt, ticks, x, pixels, onset, duration, action } = drag;
+    const delta = Math.round((event.clientX - x) * ticks / pixels);
+    const length = clamp(Math.round(duration / dt), 1, ticks);
+    let start = clamp(Math.round(onset / dt), 0, ticks - length);
+    let end = start + length;
+    if (action === "start") start = clamp(start + delta, 0, end - 1);
+    else if (action === "end") end = clamp(end + delta, start + 1, ticks);
+    else {
+      start = clamp(start + delta, 0, ticks - length);
+      end = start + length;
+    }
+    spec[key] = ms(start * dt);
+    spec[width] = ms((end - start) * dt);
+    $("#f-" + key).value = spec[key];
+    $("#f-" + width).value = spec[width];
+    range.style.left = 100 * start / ticks + "%";
+    range.style.width = 100 * (end - start) / ticks + "%";
+    row.querySelector("small").textContent = rangeText(start * dt, end * dt);
+  };
+  function endDrag(event) {
+    if (!drag || event.pointerId !== drag.id) return;
+    const { key, width, onset, duration } = drag;
+    drag = null;
+    delete plan.dataset.dragging;
+    if (event.type === "pointercancel") {
+      $("#f-" + key).value = spec[key] = onset;
+      $("#f-" + width).value = spec[width] = duration;
+    }
+    refresh();
+  }
+  plan.onpointerup = plan.onpointercancel = plan.onlostpointercapture = endDrag;
   let automaticLayout;
   let estimateRequest = 0;
   let submitting = false;
@@ -2284,19 +2363,12 @@ async function experiment(token) {
       `<div class="stats"><div><strong>${fmt(spec.simulate.length)}</strong><span>Simulate</span></div>
       <div><strong>${fmt(inject ? spec.stimulate.length : field ? spec.simulate.length : 0)}</strong><span>${inject ? "Clamped" : "Field targets"}</span></div>${branchProbes ? `<div><strong>${fmt(spec.branches.length)}</strong><span>Cell skeleton recordings</span></div>` : ""}</div>`;
     clearTimeout(estimateTimer);
-    const band = (label, key, width, color) => {
-      if (sweep.active.duration || sweep.active[key] || sweep.active[width])
-        return `<div class="notice">${label} · timing varies by sweep</div>`;
-      const start = l23 ? 0 : spec[key], end = start + (l23 ? 1 : spec[width]);
-      if (!(spec.duration > 0 && start >= 0 && end > start)) return "";
-      return `<div class="stim-band" style="--band:${color}"><strong>${label}</strong>
-        <span><i style="left:${100*start/spec.duration}%;width:${100*(end-start)/spec.duration}%"></i></span>
-        <small>${fmt(start)}–${fmt(end)} ms</small></div>`;
-    };
-    $("#stim-plan").innerHTML = [
+    plan.innerHTML = [
       inject && band("Clamp", "onset", "pulse", "var(--amber)"),
       field && band("Field", "field_onset", "field_pulse", "var(--cyan)"),
     ].filter(Boolean).join("") || (!field && !inject ? '<div class="notice">Baseline · no external stimulation</div>' : "");
+    if (plan.querySelector(".stim-grip"))
+      plan.insertAdjacentHTML("beforeend", '<p class="notice">Drag a bar to move it or drag either end to resize it.</p>');
     if (inject && !spec.stimulate.length) {
       $("#form-error").textContent = "Select at least one neuron for current injection.";
       $("#form-error").hidden = false;
