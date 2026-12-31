@@ -94,6 +94,8 @@ def check(args, model, field):
     spec["branches"] = [CELLS[i] for i in (1, 6, 0)]
     if field:
         spec["field_v_m"] = [60, -80, 0]
+    if field == "combined":
+        spec.update(stimulate=[CELLS[9]], amplitude=1.5, field_onset=3, field_pulse=6)
     manifest = dict(engine=str(args.engine.resolve()), data=str(args.data.resolve()), experiment=spec,
                     model_profile=str(args.profile.resolve()), model_runtime=model, dataset_kind="minnie",
                     model_entrypoint="studio/morphology_model.py", dt_ms=0.025, record_interval_ms=0.1)
@@ -115,15 +117,15 @@ def check(args, model, field):
             if ranks == 1:
                 reference_traces, reference_geometry = traces, geometry
                 reference = result
-                assert reference[4] == (sorted(CELLS) if field else [CELLS[9]])
-                if model == "published" and field:
+                assert reference[4] == (sorted(CELLS) if field is True else [CELLS[9]])
+                if model == "published" and field is True:
                     assert any(root == CELLS[9] for _, root in reference[2])
                 continue
             assert reference[2:] == result[2:], "Spikes, synapse placement or stimuli differ"
             np.testing.assert_allclose(result[0], reference[0], atol=1e-7, rtol=0)
             np.testing.assert_allclose(traces, reference_traces, atol=1e-5, rtol=0)
             assert geometry == reference_geometry
-            print(model, "field" if field else "current", f"{ranks}x{threads}",
+            print(model, "combined" if field == "combined" else "field" if field else "current", f"{ranks}x{threads}",
                   len(result[2]), "spikes, max soma error (mV)", np.max(abs(result[0]-reference[0])),
                   flush=True)
 
@@ -137,5 +139,5 @@ if __name__ == "__main__":
     parser.add_argument("--video", action="store_true", help="Also encode and decode Mark's model videos")
     options = parser.parse_args()
     for runtime in ("published", "downloaded", "hh-multicompartment"):
-        for use_field in (False, True):
+        for use_field in (False, True, "combined"):
             check(options, runtime, use_field)

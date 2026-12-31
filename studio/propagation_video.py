@@ -98,7 +98,7 @@ class VoltageCapture:
             self.pc.psolve(stop)
 
 
-def install(simulation, output, settings, field_v_m=None):
+def install(simulation, output, settings, spec):
     run = simulation.run_protocol
     shared = Path(__file__).resolve().parents[1] / "target/release/neuronsim-video"
     renderer = os.environ.get("NEURONSIM_VIDEO_RENDERER") or (
@@ -141,9 +141,12 @@ def install(simulation, output, settings, field_v_m=None):
                          for root in capture.roots}
                 manifest = dict(times=capture.times, compartments=capture.count, somas=somas,
                                 targets=list(protocol.cells), onset=protocol.onset_ms, pulse=protocol.pulse_ms)
-                if field_v_m:
-                    manifest["field_v_m"] = field_v_m
-                    manifest["targets"] = []
+                if spec.get("field_v_m"):
+                    manifest["field_v_m"] = spec["field_v_m"]
+                    if spec["stimulate"]:
+                        manifest.update(field_onset=spec["field_onset"], field_pulse=spec["field_pulse"])
+                    else:
+                        manifest["targets"] = []
                 (work / "capture.json").write_text(json.dumps(manifest, allow_nan=False))
                 if scratch_root:
                     return  # The Rust coordinator renders once after all ranks exit.

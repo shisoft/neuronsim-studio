@@ -124,7 +124,7 @@ fn capture(
         merged["compartments"] = json!(0);
         merged["shards"] = json!([]);
     }
-    for key in ["times", "onset", "pulse", "field_v_m"] {
+    for key in ["times", "onset", "pulse", "field_v_m", "field_onset", "field_pulse"] {
         ensure!(merged[key] == part[key], "Video ranks disagree on {key}");
     }
     let offset = count(&merged["compartments"])?;
@@ -273,8 +273,8 @@ pub fn publish(
         std::io::Write::flush(&mut writer)?;
     }
     rec.save(&dest)?;
-    let field = !spec["field_v_m"].is_null();
-    let targets = if field {
+    let field_only = !spec["field_v_m"].is_null() && spec["stimulate"] == json!([]);
+    let targets = if field_only {
         json!(rec.roots)
     } else {
         spec["stimulate"].clone()
@@ -291,7 +291,7 @@ pub fn publish(
         serde_json::to_vec_pretty(&summary)?,
     )?;
     if let Some((work, renderer)) = video {
-        movie["targets"] = if field {
+        movie["targets"] = if field_only {
             json!([])
         } else {
             spec["stimulate"].clone()

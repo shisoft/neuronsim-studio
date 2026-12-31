@@ -2,6 +2,10 @@
 
 const $ = (selector) => document.querySelector(selector);
 const page = $("#page");
+if (location.port === "8080") {
+  $(".top-label").textContent = "Test workspace";
+  $(".top-label").style.color = "var(--amber)";
+}
 const familiar = [
   "864691135395143157",
   "864691136444943747",
@@ -218,6 +222,7 @@ function defaultDraft() {
   const example = exampleExperiment()?.experiment;
   if (example?.dataset === state.dataset) {
     const initial = structuredClone(example);
+    initial.simulate = data().cells.filter(cell => cell.eligible).map(cell => cell.id);
     initial.simulation_temperature_c = defaults.simulation_temperature_c;
     const preferred = usableModels().find(m => m.id === defaults.model);
     if (["marks-model", "downloaded"].includes(preferred?.runtime) && initial.model !== preferred.id) {
@@ -1481,7 +1486,7 @@ function replaceSimulationCells(spec, roots) {
   spec.branches = spec.branches.filter((id) => members.has(id));
 }
 
-function experimentCellPicker(spec, l23, branchProbes) {
+function experimentCellPicker(spec, l23, branchProbes, inject) {
   const eligible = data().cells.filter((cell) => cell.eligible);
   const ui = cellPickers.get(spec) || {
     mode: spec.simulate.length === eligible.length ? "all" : "individual",
@@ -1567,7 +1572,7 @@ function experimentCellPicker(spec, l23, branchProbes) {
     <p id="selection-help" class="notice"></p>
     <div class="selection table-wrap"><table class="cell-picker-table">
       <thead><tr><th scope="col">Cell · root ID</th><th scope="col">Simulate</th>
-        <th scope="col">Stimulate</th>${branchProbes ? '<th scope="col">Cell skeleton recording</th>' : ""}</tr></thead>
+        ${inject ? '<th scope="col">Clamp</th>' : ""}${branchProbes ? '<th scope="col">Cell skeleton recording</th>' : ""}</tr></thead>
       <tbody id="selections"></tbody></table></div>
     <div class="cell-actions cell-list-footer"><span id="showing-cells" class="muted"></span>
       ${button("Show more", 'type="button" id="more-picks"', "small")}</div>
@@ -1702,11 +1707,11 @@ function experimentCellPicker(spec, l23, branchProbes) {
             (cell) =>
               `<tr><td><span class="mono">${cell.id}</span><small>${esc(cell.type)}${cell.ei ? ` · ${cell.ei === "E" ? "Excitatory" : "Inhibitory"}` : ""}</small></td>
           <td>${checkbox(cell, "simulate", simulated, !individual)}</td>
-          <td>${checkbox(cell, "stimulate", stimulated, !simulated.has(cell.id) || needsApply())}</td>
+          ${inject ? `<td>${checkbox(cell, "stimulate", stimulated, !simulated.has(cell.id) || needsApply())}</td>` : ""}
           ${branchProbes ? `<td>${checkbox(cell, "branches", probes, !simulated.has(cell.id) || needsApply() || (!probes.has(cell.id) && probes.size >= 8))}</td>` : ""}</tr>`,
           )
           .join("") ||
-        `<tr><td colspan="${branchProbes ? 4 : 3}">No usable cells match the current filters.</td></tr>`;
+        `<tr><td colspan="${2 + Number(inject) + Number(branchProbes)}">No usable cells match the current filters.</td></tr>`;
       $("#showing-cells").textContent =
         `Showing ${fmt(Math.min(visible.length, ui.limit))} of ${fmt(visible.length)}`;
       $("#more-picks").hidden = visible.length <= ui.limit;
@@ -1878,6 +1883,8 @@ const sweepFields = [
   ["amplitude", "Current", "nA", "0.25, 0.5, 1"],
   ["onset", "Stimulus onset", "ms", "5, 10"],
   ["pulse", "Pulse width", "ms", "5, 10"],
+  ["field_onset", "Field onset", "ms", "0, 5"],
+  ["field_pulse", "Field duration", "ms", "5, 10"],
   ["weight", "Synaptic conductance", "µS", "0.005, 0.01"],
   ["compartments_per_cell", "Target compartments per cell", "", "native, 1000, 2000"],
 ];
@@ -1916,6 +1923,8 @@ async function experiment(token) {
     if (chosen && !l23) {
       spec.model = chosen.id;
       spec.field_v_m = [0, 0, 1];
+      spec.inject = false;
+      spec.fieldEnabled = true;
     }
     deepLink.delete("stimulus");
   }
@@ -1931,7 +1940,13 @@ async function experiment(token) {
   const branchProbes = !l23 && model.branch_voltage;
   const videoSupported = !l23 && model.propagation_video;
   const fieldSupported = !l23 && model.extracellular_field;
-  const field = fieldSupported && spec.field_v_m;
+  spec.inject ??= !spec.baseline && (!spec.field_v_m || spec.stimulate.length > 0);
+  spec.fieldEnabled ??= Boolean(spec.field_v_m);
+  spec.field_onset ??= spec.onset;
+  spec.field_pulse ??= spec.pulse;
+  const inject = l23 || spec.inject;
+  const field = fieldSupported && spec.fieldEnabled && spec.field_v_m;
+  const combined = Boolean(field && inject);
   const mpi = !l23 && model.mpi;
   const manual = mpi && spec.execution?.mode === "manual";
   const singleThread = model.runtime === "lif" || (field && !mpi);
@@ -1940,17 +1955,25 @@ async function experiment(token) {
     ? { mode: "manual", ranks: spec.execution.ranks, threads_per_rank: field ? 1 : spec.execution.threads_per_rank }
     : { mode: "auto", total_cpus: spec.threads };
   const availableSweepFields = sweepFields.filter(([key]) => {
-    if (field && key === "amplitude") return false;
+    if (key === "amplitude") return inject;
+    if (key === "field_onset" || key === "field_pulse") return Boolean(field);
     if (key === "threads") return false; // Still display thread counts on historical sweeps.
     if (key === "compartments_per_cell") return targetSupported;
-    if (key === "onset" || key === "pulse") return !l23;
+    if (key === "onset" || key === "pulse") return inject && !l23;
     return true;
   });
   const requestSpec = () => ({
     ...spec,
     field_v_m: field || null,
-    stimulate: field ? [] : spec.stimulate,
-    amplitude: field ? 0 : spec.amplitude,
+    inject: undefined,
+    fieldEnabled: undefined,
+    baseline: !field && !inject,
+    field_onset: combined ? spec.field_onset : undefined,
+    field_pulse: combined ? spec.field_pulse : undefined,
+    onset: inject ? spec.onset : field ? spec.field_onset : 0,
+    pulse: inject ? spec.pulse : field ? spec.field_pulse : spec.dt_ms,
+    stimulate: inject ? spec.stimulate : [],
+    amplitude: inject ? spec.amplitude : 0,
     branches: branchProbes ? spec.branches : [],
     propagation_video: videoSupported && Boolean(spec.propagation_video),
     threads: singleThread ? 1 : manual ? execution().ranks * execution().threads_per_rank : spec.threads,
@@ -1960,7 +1983,7 @@ async function experiment(token) {
     compartment_grid: fullGrid ? "full_d_lambda" : null,
     simulation_temperature_c: temperatureSupported ? spec.simulation_temperature_c : null,
   });
-  const picker = experimentCellPicker(spec, l23, branchProbes);
+  const picker = experimentCellPicker(spec, l23, branchProbes, inject);
   const sweep = (state.sweepDrafts[state.dataset] ||= { active: {} });
   const sweepLimit = state.catalog.sweep_limit;
   const sweeping = () => availableSweepFields.some(([key]) => sweep.active[key]);
@@ -2007,10 +2030,6 @@ async function experiment(token) {
         inventory.map((m) => [m.id, m.name]),
         spec.model,
       )}</select></label>
-      ${fieldSupported ? `<div class="wide-field field-grid stimulation-mode" role="group" aria-label="Stimulation">
-        <button type="button" id="stim-current" class="btn ${field ? "" : "primary"}" aria-pressed="${!field}">Current injection</button>
-        <button type="button" id="stim-field" class="btn ${field ? "primary" : ""}" aria-pressed="${Boolean(field)}">Extracellular field</button>
-      </div>` : ""}
       ${parameter("threads", mpi ? (manual ? "Total CPUs" : "CPU budget") : "Compute threads",
         singleThread ? 1 : manual ? execution().ranks * execution().threads_per_rank : spec.threads, 1, cpuLimit, 1, {
           disabled: singleThread || manual,
@@ -2019,9 +2038,6 @@ async function experiment(token) {
       ${timesteps.length ? `<label>Integration timestep (ms)<select id="f-dt_ms">${options(
         timesteps.map(dt => [dt, dt === 0.025 ? "0.025 (default)" : String(dt)]), spec.dt_ms,
       )}</select></label>` : ""}
-      ${parameter("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
-      ${field ? "" : parameter("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
-      ${l23 ? "" : parameter("onset", "Stimulus onset (ms)", spec.onset, 0, 1000, spec.dt_ms) + parameter("pulse", "Pulse width (ms)", spec.pulse, spec.dt_ms, 1000, spec.dt_ms)}
       ${parameter("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
       ${cableSettings ? `<label>Compartment grid<select id="f-compartment-grid">${options(
         [["model_default", "Model default"], ["full_d_lambda", "Full d_lambda (100 Hz)"]],
@@ -2041,10 +2057,32 @@ async function experiment(token) {
       <div class="notice">${timesteps.length ? `Record every ${Math.round(0.1 / spec.dt_ms)} steps (0.1 ms). Smaller steps increase compute time.` : l23 ? "0.025 ms timestep · 0.1 ms recordings" : "Timestep controlled by runtime."}${l23 ? " · 1 ms pulse at onset" : ""}${model.point_model ? " · Single compartment per cell" : ""}</div>
     </div>`,
     )}
-    ${panel(
-      field ? "Extracellular field" : "Stimulus neurons",
+    ${panel("Stimulation", `<div class="panel-body field-grid">
+      ${parameter("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
+      <div class="stimulus-switches">
+        <label><input type="checkbox" id="stim-current" ${inject ? "checked" : ""} ${l23 ? "disabled" : ""}> Current injection</label>
+        <label><input type="checkbox" id="stim-field" ${field ? "checked" : ""} ${fieldSupported ? "" : "disabled"}> Extracellular field</label>
+      </div>
+      ${!fieldSupported ? '<small class="notice wide-field">Extracellular fields require a supported multicompartment model on a Minnie dataset.</small>' : ""}
+      <div id="stim-plan" class="wide-field"></div>
+    </div>`)}
+    <div ${inject ? "" : "hidden"}>${panel("Current injection",
       `<div class="panel-body stimulation">
-        ${field ? `<div class="field-editor">
+        ${inject ? `<div class="field-grid">
+        ${parameter("amplitude", "Current (nA)", spec.amplitude, -5, 5, 0.005)}
+        ${l23 ? "" : parameter("onset", "Clamp onset (ms)", spec.onset, 0, 1000, spec.dt_ms) +
+          parameter("pulse", "Clamp duration (ms)", spec.pulse, spec.dt_ms, 1000, spec.dt_ms)}
+        </div>` : ""}
+        ${picker.stimulusMarkup}
+      </div>`,
+      button("Pick on soma map", 'type="button" id="open-stimulus-map" aria-haspopup="dialog"', "small"),
+    )}</div>
+    ${field ? panel("Extracellular field", `<div class="panel-body stimulation">
+        <div class="field-grid">
+          ${parameter("field_onset", "Field onset (ms)", spec.field_onset, 0, 1000, spec.dt_ms)}
+          ${parameter("field_pulse", "Field duration (ms)", spec.field_pulse, spec.dt_ms, 1000, spec.dt_ms)}
+        </div>
+        <div class="field-editor">
           <div class="field-components">
             ${["X", "Y", "Z"].map((axis, i) => `<label>${axis} (V/m)
               <input type="number" id="field-${i}" min="-1000" max="1000" step="any" required value="${esc(field[i])}">
@@ -2056,11 +2094,8 @@ async function experiment(token) {
             <small id="field-help">Drag or use arrow keys to rotate</small>
           </div>
         </div>
-        <p class="notice">Uniform field across all simulated cells. Set X, Y and Z to zero for a control run.</p>` : ""}
-        <div ${field ? "hidden" : ""}>${picker.stimulusMarkup}</div>
-      </div>`,
-      button("Pick on soma map", `type="button" id="open-stimulus-map" aria-haspopup="dialog" ${field ? "hidden" : ""}`, "small"),
-    )}
+        <p class="notice">Uniform field across all simulated cells. Set X, Y and Z to zero for a control run.</p>
+      </div>`) : ""}
     ${panel(
       "Cell selection",
       picker.markup,
@@ -2115,12 +2150,13 @@ async function experiment(token) {
   const fields = [
     "name",
     "duration",
-    ...(field ? [] : ["amplitude"]),
+    ...(inject ? ["amplitude"] : []),
+    ...(field ? ["field_onset", "field_pulse"] : []),
     "weight",
     "threads",
     ...(targetSupported ? ["compartments_per_cell"] : []),
     ...(temperatureSupported ? ["simulation_temperature_c"] : []),
-    ...(l23 ? [] : ["onset", "pulse"]),
+    ...(inject && !l23 ? ["onset", "pulse"] : []),
   ];
   const selectedIds = $("#review-cells");
   function sweepRequest() {
@@ -2142,7 +2178,8 @@ async function experiment(token) {
       count *= values.length;
       if (count > sweepLimit)
         throw Error(`A sweep can have at most ${sweepLimit} combinations.`);
-      axes[key] = values;
+      // Field-only protocols retain the original single-window API.
+      axes[field && !inject ? key.replace(/^field_/, "") : key] = values;
     }
     if (count < 2) throw Error("Enter at least two parameter combinations.");
     return { experiment: requestSpec(), axes };
@@ -2151,7 +2188,7 @@ async function experiment(token) {
     if (!selectedIds.open) return;
     $("#review-ids").innerHTML = [
       ["simulate", "Simulated cells"],
-      ...(field ? [] : [["stimulate", "Stimulus targets"]]),
+      ...(inject ? [["stimulate", "Clamp targets"]] : []),
       ...(branchProbes ? [["branches", "Cell skeleton recordings"]] : []),
     ]
       .map(
@@ -2239,8 +2276,26 @@ async function experiment(token) {
     $("#form-error").hidden = true;
     $("#preview").innerHTML =
       `<div class="stats"><div><strong>${fmt(spec.simulate.length)}</strong><span>Simulate</span></div>
-      <div><strong>${fmt(field ? spec.simulate.length : spec.stimulate.length)}</strong><span>Stimulate</span></div>${branchProbes ? `<div><strong>${fmt(spec.branches.length)}</strong><span>Cell skeleton recordings</span></div>` : ""}</div>`;
+      <div><strong>${fmt(inject ? spec.stimulate.length : field ? spec.simulate.length : 0)}</strong><span>${inject ? "Clamped" : "Field targets"}</span></div>${branchProbes ? `<div><strong>${fmt(spec.branches.length)}</strong><span>Cell skeleton recordings</span></div>` : ""}</div>`;
     clearTimeout(estimateTimer);
+    const band = (label, key, width, color) => {
+      if (sweep.active.duration || sweep.active[key] || sweep.active[width])
+        return `<div class="notice">${label} · timing varies by sweep</div>`;
+      const start = l23 ? 0 : spec[key], end = start + (l23 ? 1 : spec[width]);
+      if (!(spec.duration > 0 && start >= 0 && end > start)) return "";
+      return `<div class="stim-band" style="--band:${color}"><strong>${label}</strong>
+        <span><i style="left:${100*start/spec.duration}%;width:${100*(end-start)/spec.duration}%"></i></span>
+        <small>${fmt(start)}–${fmt(end)} ms</small></div>`;
+    };
+    $("#stim-plan").innerHTML = [
+      inject && band("Clamp", "onset", "pulse", "var(--amber)"),
+      field && band("Field", "field_onset", "field_pulse", "var(--cyan)"),
+    ].filter(Boolean).join("") || (!field && !inject ? '<div class="notice">Baseline · no external stimulation</div>' : "");
+    if (inject && !spec.stimulate.length) {
+      $("#form-error").textContent = "Select at least one neuron for current injection.";
+      $("#form-error").hidden = false;
+      return;
+    }
     if (picker.needsApply()) {
       $("#cut").textContent = "Apply the filtered group before launching.";
       return;
@@ -2337,16 +2392,15 @@ async function experiment(token) {
         refresh();
       }),
   );
-  if (fieldSupported) {
-    $("#stim-current").onclick = () => {
-      spec.field_v_m = null;
-      render();
-    };
-    $("#stim-field").onclick = () => {
-      spec.field_v_m ??= [0, 0, 1];
-      render();
-    };
-  }
+  $("#stim-current").onchange = e => {
+    spec.inject = e.target.checked;
+    render();
+  };
+  $("#stim-field").onchange = e => {
+    spec.fieldEnabled = e.target.checked;
+    spec.field_v_m ??= [0, 0, 1];
+    render();
+  };
   if (field) {
     const draw = connectFieldPreview(field);
     field.forEach((_, i) => {
@@ -2367,7 +2421,7 @@ async function experiment(token) {
   };
   $("#f-model").onchange = (event) => {
     spec.model = event.target.value;
-    spec.field_v_m = null;
+    if (!inventory.find(m => m.id === spec.model)?.extracellular_field) spec.fieldEnabled = false;
     spec.compartment_grid = null;
     render();
   };
@@ -2392,7 +2446,8 @@ async function experiment(token) {
       spec.weight =
         summary.conductance_us ?? summary.synapse_parameters?.weight_us ?? 0.01;
       spec.simulate = info.ids;
-      spec.field_v_m = null;
+      spec.fieldEnabled = false;
+      spec.inject = true;
       spec.stimulate = info.stimulus.cells || [info.stimulus.cell_id];
       spec.branches = info.branches;
       spec.duration = info.duration;
@@ -2993,26 +3048,36 @@ const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
 function stimulusWindow(info, spec) {
   const recorded = info.stimulus;
+  if (spec?.baseline || (!recorded?.field_v_m && recorded?.cells?.length === 0)) return null;
   const onset = recorded?.onset_ms ?? recorded?.delay_ms ?? spec?.onset;
   const pulse = recorded?.duration_ms ?? spec?.pulse;
   if (!Number.isFinite(onset) || !Number.isFinite(pulse) || pulse <= 0) return null;
   const start = Math.max(0, onset), end = Math.min(info.duration, onset + pulse);
-  return end > start ? { start, end } : null;
+  if (end <= start) return null;
+  const fieldStart = recorded?.field_onset_ms ?? spec?.field_onset;
+  const fieldWidth = recorded?.field_duration_ms ?? spec?.field_pulse;
+  const combined = Number.isFinite(fieldStart) && Number.isFinite(fieldWidth);
+  return { start, end, label: combined ? "Clamp" : recorded?.field_v_m ? "Field" : "Stimulus",
+    field: combined ? {start: fieldStart, end: fieldStart + fieldWidth} : null };
+
 }
 
 function drawTimeAxis({ ctx, w, h }, window, top, stimulus) {
   const width = plotWidth(w);
   const span = window.end - window.start;
   const x = (time) => plotLeft + ((time - window.start) / span) * width;
-  const start = stimulus && Math.max(stimulus.start, window.start);
-  const end = stimulus && Math.min(stimulus.end, window.end);
-  if (end > start) {
+  for (const band of [stimulus, stimulus?.field]) {
+    if (!band) continue;
+    const start = Math.max(band.start, window.start);
+    const end = Math.min(band.end, window.end);
+    if (end <= start) continue;
     const left = Math.min(x(start), plotLeft + width - 1);
     const bandWidth = Math.max(1, x(end) - left);
-    ctx.fillStyle = "#f7c47726";
+    const color = band === stimulus ? "#f7c477" : "#72cffc";
+    ctx.fillStyle = color + "26";
     ctx.fillRect(left, top, bandWidth, h - 22 - top);
-    ctx.fillStyle = "#f7c477b3";
-    ctx.fillRect(left, top, bandWidth, 2);
+    ctx.fillStyle = color + "b3";
+    ctx.fillRect(left, top + (band === stimulus ? 0 : 3), bandWidth, 2);
   }
   const tickSize = span / Math.max(2, Math.floor(width / 80));
   const power = 10 ** Math.floor(Math.log10(tickSize));
@@ -3290,8 +3355,11 @@ function connectTimeZoom(id, info, redraw) {
 
 function playbackControls(duration, stimulus) {
   const slider = `<input id="scrub" aria-label="Replay time" type="range" min="0" max="${duration}" step=".1" value="${state.time}" ${stimulus ? 'aria-describedby="stimulus-window-caption"' : ""}>`;
-  const timeline = stimulus ? `<div class="stimulus-timeline" style="--stimulus-start:${100 * stimulus.start / duration}%;--stimulus-end:${100 * stimulus.end / duration}%">
-    ${slider}<span id="stimulus-window-caption" class="stimulus-window-caption">Stimulus ${fmt(stimulus.start)}–${fmt(stimulus.end)} ms</span>
+  const bandStyle = (band, prefix) => band
+    ? `--${prefix}-start:${100 * band.start / duration}%;--${prefix}-end:${100 * band.end / duration}%;` : "";
+  const second = stimulus?.field;
+  const timeline = stimulus ? `<div class="stimulus-timeline ${second ? "dual" : ""}" style="${bandStyle(stimulus, "stimulus")}${bandStyle(second, "field")}">
+    ${slider}<span id="stimulus-window-caption" class="stimulus-window-caption">${stimulus.label} ${fmt(stimulus.start)}–${fmt(stimulus.end)} ms${second ? `<br><span>Field ${fmt(second.start)}–${fmt(second.end)} ms</span>` : ""}</span>
   </div>` : slider;
   const playIcon = `<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="${replayPlaybackIcons.Play}"/></svg>`;
   return `<div class="transport">${button(playIcon, 'id="play" type="button" aria-label="Play" title="Play"', "small primary")}${button("− frame", 'id="back"', "small")}${button("+ frame", 'id="forward"', "small")}
@@ -3650,10 +3718,17 @@ function replaySetup(run, info, summary, datasetName) {
     ["Model runtime", recordedModel.runtime ?? run?.model_runtime],
     ["Simulation duration", number(summary?.duration_ms ?? info.duration, "ms")],
     ["Field XYZ", stimulus.field_v_m ? fieldLabel(stimulus.field_v_m) + " · all cells" : ""],
-    ["Stimulus neuron IDs", stimulus.field_v_m ? "" : list(target)],
-    ["Current", stimulus.field_v_m ? "" : number(stimulus.amplitude_na ?? spec.amplitude, "nA")],
-    ["Stimulus onset", number(stimulus.onset_ms ?? stimulus.delay_ms ?? spec.onset, "ms")],
-    ["Pulse width", number(stimulus.duration_ms ?? spec.pulse, "ms")],
+    ["Stimulation", spec.baseline ? "Baseline" : ""],
+    ...(!spec.baseline && (!stimulus.field_v_m || stimulus.field_onset_ms != null) ? [
+      ["Clamp targets", list(target)],
+      ["Current", number(stimulus.amplitude_na ?? spec.amplitude, "nA")],
+      ["Clamp onset", number(stimulus.onset_ms ?? stimulus.delay_ms ?? spec.onset, "ms")],
+      ["Clamp duration", number(stimulus.duration_ms ?? spec.pulse, "ms")],
+    ] : []),
+    ...(stimulus.field_v_m ? [
+      ["Field onset", number(stimulus.field_onset_ms ?? stimulus.onset_ms, "ms")],
+      ["Field duration", number(stimulus.field_duration_ms ?? stimulus.duration_ms, "ms")],
+    ] : []),
     ["Synaptic conductance", number(conductance, "µS")],
     ["Synaptic delay", number(synapse.delay_ms ?? summary?.synaptic_delay_ms, "ms")],
     ["Synaptic rise time", number(synapse.rise_ms ?? summary?.synaptic_tau1_ms, "ms")],
@@ -3841,7 +3916,7 @@ async function replay(token) {
   connectCellPanel();
   hookSelects();
   if (info.stimulus?.field_v_m && stimulus) {
-    viewCanvas.field = { vector: info.stimulus.field_v_m, window: stimulus };
+    viewCanvas.field = { vector: info.stimulus.field_v_m, window: stimulus.field ?? stimulus };
     drawMorph();
   }
   const redrawCharts = connectTimeZoom(id, info, (range) => {
@@ -3927,6 +4002,8 @@ async function compare(token) {
   const comparableFields = [
     ["Simulation duration (ms)", (x) => x.duration_ms],
     ["Current (nA)", (x) => x.stimulus?.amplitude_na],
+    ["Field onset (ms)", (x) => x.stimulus?.field_onset_ms],
+    ["Field duration (ms)", (x) => x.stimulus?.field_duration_ms],
     ["Stimulus onset (ms)", (x) => x.stimulus?.onset_ms],
     ["Pulse width (ms)", (x) => x.stimulus?.duration_ms],
     ["Target compartments per cell", (x) => x.compartment_counts?.target_per_cell],

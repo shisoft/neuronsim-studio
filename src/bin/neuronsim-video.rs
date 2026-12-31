@@ -33,6 +33,8 @@ struct Capture {
     onset: f64,
     pulse: f64,
     field_v_m: Option<[f32; 3]>,
+    field_onset: Option<f64>,
+    field_pulse: Option<f64>,
 }
 struct Cell {
     index: usize,
@@ -232,10 +234,9 @@ fn render(work: &Path, results: &Path, threads: usize) -> Result<()> {
             }
             legend.draw_scale(&mut pixels);
             if let Some(indicator) = &field {
-                indicator.draw(
-                    &mut pixels,
-                    t >= capture.onset && t < capture.onset + capture.pulse,
-                );
+                let start = capture.field_onset.unwrap_or(capture.onset);
+                let end = start + capture.field_pulse.unwrap_or(capture.pulse);
+                indicator.draw(&mut pixels, t >= start && t < end);
             }
             stdin.write_all(pixels.as_flattened())?;
             if frame % 100 == 0 || frame + 1 == capture.times.len() {

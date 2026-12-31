@@ -49,8 +49,9 @@ def apply_field(h, cells, spec):
         for segment in section:
             h.setpointer(segment._ref_e_extracellular, "ex", segment.xtra)
             segment.xtra.es = np.interp(segment.x * arc[-1], arc, potential)
-    onset = spec["onset"]
-    times = h.Vector([0, onset, onset + spec["pulse"]])
+    onset = spec.get("field_onset", spec["onset"])
+    width = spec.get("field_pulse", spec["pulse"])
+    times = h.Vector([0, onset, onset + width])
     scale = h.Vector([0, 1, 0])
     scale.play(h._ref_stim_xtra, times)
     return times, scale
@@ -183,7 +184,7 @@ def simulate(run):
                 from .propagation_video import install as install_video
             else:
                 from propagation_video import install as install_video
-            install_video(simulation, output, settings, spec.get("field_v_m"))
+            install_video(simulation, output, settings, spec)
         simulation.make_protocols = lambda _args, cells: [
             config.Protocol("long_protocol", cells, spec["amplitude"], spec["onset"],
                             spec["pulse"], spec["duration"])
@@ -194,7 +195,9 @@ def simulate(run):
                            "--branch-roots", str(branch), "--inhibition"])
         build = simulation.build_cells
         field_vectors = []
-        if spec.get("field_v_m"):
+        if spec.get("baseline"):
+            simulation.select_stimulated_cells = lambda *args: []
+        elif spec.get("field_v_m") and not spec["stimulate"]:
             # Record every exposed cell as stimulated, with zero injected current.
             simulation.select_stimulated_cells = lambda *args: sorted(roots)
 
@@ -227,6 +230,9 @@ def simulate(run):
         path = run.results / "summary.json"
         summary = json.loads(path.read_text())
         summary["stimulus"]["field_v_m"] = spec["field_v_m"]
+        if spec["stimulate"]:
+            summary["stimulus"].update(field_onset_ms=spec["field_onset"],
+                                       field_duration_ms=spec["field_pulse"])
         summary["assumptions"] = [
             item.replace("No extracellular field is applied.", "")
             for item in summary["assumptions"]

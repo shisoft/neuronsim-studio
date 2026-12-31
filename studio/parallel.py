@@ -46,9 +46,9 @@ def simulate_rank(run, args):
         raise RuntimeError("Distributed synapse count mismatch")
     partition = simulation.partition_cells(h, pc, cells, run.threads)
     simulation.configure_solver(h, pc)
-    field = spec.get("field_v_m")
-    stimulated = sorted(owned) if field else [r for r in spec["stimulate"] if r in owned]
-    clamps = {} if field else {r: h.IClamp(cells.by_root[r].soma[0](0.5)) for r in stimulated}
+    field_only = spec.get("field_v_m") and not spec["stimulate"]
+    stimulated = sorted(owned) if field_only else [r for r in spec["stimulate"] if r in owned]
+    clamps = {} if field_only else {r: h.IClamp(cells.by_root[r].soma[0](0.5)) for r in stimulated}
     population, branch = run.io.recording_types()
     recording = population(h, pc, cells.by_root)
     probes = [r for r in spec.get("branches", []) if r in owned]

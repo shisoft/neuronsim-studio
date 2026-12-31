@@ -185,6 +185,13 @@ def exercise(binary):
                 call("/api/estimate", {**parallel, "execution": request}, status=400)
             call("/api/estimate", {**custom, "execution": {"mode": "auto"}}, status=400)
             assert call("/api/estimate", {**parallel, "field_v_m": [0, 0, 0]})["layout"] == expected
+            combined = {**parallel, "stimulate": CELLS[:1], "amplitude": 1, "field_onset": 0.5, "field_pulse": 4}
+            assert call("/api/estimate", combined)["layout"] == expected
+            assert call("/api/sweeps/estimate", {"experiment": combined, "axes": {
+                "amplitude": [0, 1], "field_onset": [0, 1], "field_pulse": [2, 3]}})["layout"] == expected
+            for invalid in [{"field_onset": -1}, {"field_onset": 8}, {"field_pulse": 0},
+                            {"field_v_m": None}, {"stimulate": [], "amplitude": 0}, {"pulse": 11}]:
+                call("/api/estimate", {**combined, **invalid}, status=400)
             for invalid in [{"field_v_m": [0, 0, 1001]}, {"field_v_m": [1, 2]},
                             {"amplitude": 1}, {"stimulate": CELLS[:1]}, {"model": "lif"}]:
                 call("/api/estimate", {**field, **invalid}, status=400)

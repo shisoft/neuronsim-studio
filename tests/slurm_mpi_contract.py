@@ -50,7 +50,11 @@ exec mpiexec -n "$ranks" "$@"
                 with urlopen(Request(base + path, body, {"Content-Type": "application/json"}), timeout=30) as r:
                     return json.load(r)
 
-            for vector in (None, [60, -80, 0], [0, 0, 0]):
+            for vector in (None, [60, -80, 0], [0, 0, 0], [0, 40, 0], "baseline"):
+                combined = vector == [0, 40, 0]
+                baseline = vector == "baseline"
+                if baseline:
+                    vector = None
                 field = vector is not None
                 spec = dict(dataset="minnie", model="downloaded", simulate=CELLS,
                             stimulate=[] if field else [CELLS[9]], branches=CELLS[:2],
@@ -58,6 +62,10 @@ exec mpiexec -n "$ranks" "$@"
                             propagation_video=field, execution={"mode": "auto", "total_cpus": 8})
                 if field:
                     spec["field_v_m"] = vector
+                if combined:
+                    spec.update(stimulate=[CELLS[9]], amplitude=1, field_onset=1, field_pulse=1)
+                if baseline:
+                    spec.update(stimulate=[], amplitude=0, baseline=True)
                 plan = api("estimate", spec)["layout"]
                 ranks, threads = (8, 1) if field else (2, 4)
                 assert (plan["ranks"], plan["threads_per_rank"]) == (ranks, threads)
@@ -92,6 +100,13 @@ exec mpiexec -n "$ranks" "$@"
                 if field:
                     assert overview["stimulus"]["field_v_m"] == vector
                     assert overview["propagation_video"]["frames"] == 31
+                if combined:
+                    stimulus = overview["stimulus"]
+                    assert stimulus["cells"] == [CELLS[9]] and stimulus["amplitude_na"] == 1
+                    assert (stimulus["onset_ms"], stimulus["duration_ms"]) == (0.5, 2)
+                    assert (stimulus["field_onset_ms"], stimulus["field_duration_ms"]) == (1, 1)
+                if baseline:
+                    assert not overview["stimulus"]["cells"]
                 print(f"Passed {ranks} × {threads} Slurm simulation and HTTP replay")
         finally:
             process.terminate()

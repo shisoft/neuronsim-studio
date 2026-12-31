@@ -25,6 +25,8 @@ const AXES: &[&str] = &[
     "amplitude",
     "onset",
     "pulse",
+    "field_onset",
+    "field_pulse",
     "weight",
     "compartments_per_cell",
 ];
@@ -264,7 +266,13 @@ impl App {
         let targets = strings(&v["stimulate"]).count();
         let probes = strings(&v["branches"]).count();
         let field = &b["field_v_m"];
-        if (targets == 0 && field.is_null())
+        let baseline = b["baseline"] == true;
+        if baseline {
+            if !d.minnie || targets != 0 || !field.is_null() || b["amplitude"].as_f64() != Some(0.) {
+                return bad("Baseline simulations require no current targets, current or field");
+            }
+        }
+        if (targets == 0 && field.is_null() && !baseline)
             || strings(&v["stimulate"])
                 .chain(strings(&v["branches"]))
                 .any(|r| !roots.contains(r))
@@ -273,6 +281,7 @@ impl App {
                 "Stimulus targets and recording sites must belong to the simulated network",
             );
         }
+        if baseline { v["baseline"] = json!(true); }
         if probes > 8 || (!d.minnie && (targets != 1 || probes > 0)) {
             return bad(
                 "Archive datasets support one stimulus target and soma recording. Minnie supports cell skeleton recordings for up to eight cells.",
@@ -348,8 +357,8 @@ impl App {
             for component in components {
                 num(component, -1000., 1000., "Field component (V/m)")?;
             }
-            if targets != 0 || b["amplitude"].as_f64() != Some(0.) {
-                return bad("Field stimulation applies to all cells and requires zero injected current");
+            if targets == 0 && b["amplitude"].as_f64() != Some(0.) {
+                return bad("Choose clamp targets for current injection");
             }
             v["field_v_m"] = field.clone();
         }
@@ -400,6 +409,17 @@ impl App {
         };
         if onset + pulse > duration + 1e-9 {
             return bad("The stimulus pulse extends past the simulation");
+        }
+        if !field.is_null() && targets > 0 {
+            let start = num(&b["field_onset"], 0., duration, "Field onset")?;
+            let width = num(&b["field_pulse"], dt, duration, "Field duration")?;
+            if start + width > duration + 1e-9 {
+                return bad("The field pulse extends past the simulation");
+            }
+            v["field_onset"] = json!(start);
+            v["field_pulse"] = json!(width);
+        } else if !b["field_onset"].is_null() || !b["field_pulse"].is_null() {
+            return bad("Separate field timing requires both a field and clamp targets");
         }
         let name = b
             .get("name")
@@ -471,7 +491,14 @@ impl App {
                 }
             }
             if !field.is_null() {
-                changes.push(format!("field {field} V/m"));
+                if targets > 0 {
+                    changes.push(format!("clamp + field {field} V/m at {} ms for {} ms",
+                        v["field_onset"], v["field_pulse"]));
+                } else {
+                    changes.push(format!("field {field} V/m"));
+                }
+            } else if baseline {
+                changes.push("baseline".into());
             }
             if dt != 0.025 {
                 changes.push(format!("dt {dt} ms"));
@@ -503,7 +530,7 @@ impl App {
                     usize::from(d.minnie && self.model_supports(runtime, "branch_voltage")),
                 ),
             ] {
-                if k == "stimulate" && !field.is_null() {
+                if k == "stimulate" && targets == 0 {
                     continue;
                 }
                 let n = strings(&v[k]).count();
@@ -1354,7 +1381,7 @@ impl App {
         let Some(axes) = b["axes"].as_object() else {
             return bad("Choose parameters to sweep");
         };
-        if !spec["field_v_m"].is_null() && axes.contains_key("amplitude") {
+        if strings(&spec["stimulate"]).next().is_none() && axes.contains_key("amplitude") {
             return bad("Current sweeps require current injection");
         }
         if axes.contains_key("threads") {
