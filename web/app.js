@@ -2268,8 +2268,11 @@ async function experiment(token) {
       return `<div class="notice">${label} · timing varies by sweep</div>`;
     const start = l23 ? 0 : spec[key], end = start + (l23 ? 1 : spec[width]);
     if (!(spec.duration > 0 && start >= 0 && end > start)) return "";
+    const max = l23 ? "" : button("Max",
+      `type="button" data-max="${key}" data-width="${width}" aria-label="Set ${label.toLowerCase()} to full simulation" title="Start at 0 ms and run for the full simulation"`,
+      "small stim-max");
     if (end > spec.duration + 1e-9)
-      return `<div class="notice">${label} ends at ${ms(end)} ms, past the simulation.</div>`;
+      return `<div class="notice stim-overflow">${label} ends at ${ms(end)} ms, past the simulation. ${max}</div>`;
     const handles = l23 ? "" : `
       <i class="stim-grip start" data-action="start" title="Drag to adjust ${label.toLowerCase()} onset"></i>
       <i class="stim-grip end" data-action="end" title="Drag to adjust ${label.toLowerCase()} end"></i>`;
@@ -2280,11 +2283,20 @@ async function experiment(token) {
           ${handles}
         </div>
       </div>
-      <small>${rangeText(start, end)}</small></div>`;
+      <small>${rangeText(start, end)}</small>${max}</div>`;
   }
 
   // Keep the captured element mounted during a drag. Re-estimate only on release.
   let drag;
+  plan.onclick = event => {
+    const control = event.target.closest(".stim-max");
+    if (!control || drag || submitting) return;
+    const { max: key, width } = control.dataset;
+    $("#f-" + key).value = spec[key] = 0;
+    $("#f-" + width).value = spec[width] = spec.duration;
+    refresh();
+    plan.querySelector(`[data-max="${key}"]`)?.focus({ preventScroll: true });
+  };
   plan.onpointerdown = event => {
     const range = event.target.closest(".stim-range");
     if (!range || l23 || drag || submitting || event.button !== 0 || !event.isPrimary) return;
