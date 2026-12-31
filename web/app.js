@@ -4052,6 +4052,16 @@ function voltageComparison(two) {
     "Soma voltage",
     `<div id="waves">
     <div class="wave-tools">
+      <select id="wave-display" aria-label="Heatmap display" hidden>
+        <option value="voltage">Voltage · A and B</option>
+        <option value="signed">Difference · B − A</option>
+        <option value="absolute">Absolute difference · |B − A|</option>
+      </select>
+      <select id="wave-limit" aria-label="Difference color limit" hidden>
+        <option value="1">Scale · 1 mV</option>
+        <option value="10" selected>Scale · 10 mV</option>
+        <option value="100">Scale · 100 mV</option>
+      </select>
       <select id="wave-filter" aria-label="Filter recorded cells"></select>
       <select id="wave-sort" aria-label="Sort somas">
         <option value="type">Cell type</option><option value="first">First spike · A</option>
@@ -4256,6 +4266,46 @@ function connectWavePicker(paired, types, cell, limit, getPins, apply) {
   };
 }
 
+function differenceSamples(batch, ids, indices) {
+  // Align by soma ID and by physical time, never by array position.
+  const [a, b] = batch;
+  const first = Math.max(a.times[0], b.times[0]);
+  const last = Math.min(a.times.at(-1), b.times.at(-1));
+  if (last < first) throw Error("No overlapping voltage samples.");
+  const interval = Math.max(a.step * a.dt, b.step * b.dt);
+  const count = Math.max(1, Math.round((last - first) / interval));
+  const dt = (last - first) / count || interval;
+  const times = Array.from(
+    { length: first === last ? 1 : count + 1 },
+    (_, i) => (i === count ? last : first + i * dt),
+  );
+  const order = indices.map((index) => ids.map((id) => index.get(id)));
+  let interpolated = false;
+  const aligned = batch.map((s) => {
+    let j = 0;
+    return times.map((t) => {
+      while (j + 1 < s.times.length && s.times[j + 1] <= t) j++;
+      const next = Math.min(j + 1, s.times.length - 1);
+      const weight =
+        next === j ? 0 : (t - s.times[j]) / (s.times[next] - s.times[j]);
+      if (weight > 1e-6 && weight < 1 - 1e-6) interpolated = true;
+      return { left: s.rows[j], right: s.rows[next], weight };
+    });
+  });
+  function value(run, x, y) {
+    const { left, right, weight } = aligned[run][x];
+    const index = order[run][y];
+    return left[index] + weight * (right[index] - left[index]);
+  }
+  const rows = times.map((_, x) => {
+    const row = new Float32Array(ids.length);
+    for (let y = 0; y < ids.length; y++)
+      row[y] = value(1, x, y) - value(0, x, y);
+    return row;
+  });
+  return { times, rows, dt, step: 1, value, interpolated };
+}
+
 function connectWaves(runs, paired, duration, token) {
   const box = $("#waves"),
     plots = $("#wave-plots"),
@@ -4322,6 +4372,7 @@ function connectWaves(runs, paired, duration, token) {
   };
   function filter() {
     backdrop = [];
+    baseDifference = null;
     const kind = $("#wave-filter").value,
       sort = $("#wave-sort").value;
     ids = paired.filter(
@@ -4503,32 +4554,49 @@ function connectWaves(runs, paired, duration, token) {
       batch.every(s => s.step === 1 && s.times[0] <= start && s.times.at(-1) >= end - 1e-7));
   }
 
+  const display = $("#wave-display"), limit = $("#wave-limit");
+  const negative = "#71ceff", neutral = "#142133", positive = "#ffc36c";
   function heatTile(sample, k) {
+    const difference = Boolean(sample.value);
+    const absolute = display.value === "absolute";
     const { rows, times } = sample;
     const tile = document.createElement("canvas");
     tile.width = times.length;
     tile.height = Math.min(ids.length, 2048);
     const ctx = tile.getContext("2d");
     const palette = document.createElement("canvas");
-    palette.width = 116;
+    palette.width = difference ? 513 : 116;
     const pc = palette.getContext("2d");
-    for (let i = 0; i <= 115; i++) {
+    if (difference) {
+      const gradient = pc.createLinearGradient(0, 0, 513, 0);
+      gradient.addColorStop(0, negative);
+      gradient.addColorStop(.5, neutral);
+      gradient.addColorStop(1, positive);
+      pc.fillStyle = gradient;
+      pc.fillRect(0, 0, 513, 1);
+    } else for (let i = 0; i <= 115; i++) {
       pc.fillStyle = voltageColor(i - 85);
       pc.fillRect(i, 0, 1, 1);
     }
-    const lut = new Uint32Array(pc.getImageData(0, 0, 116, 1).data.buffer);
+    const lut = new Uint32Array(pc.getImageData(0, 0, palette.width, 1).data.buffer);
     const pixels = ctx.createImageData(tile.width, tile.height);
     const packed = new Uint32Array(pixels.data.buffer);
-    const order = ids.map((id) => indices[k].get(id));
+    const order = ids.map((id,i) => difference ? i : indices[k].get(id));
+    const scale = 256 / Number(limit.value);
     // Preserve peaks when multiple somas share one display row.
     for (let y = 0; y < tile.height; y++) {
       const from = Math.floor((y * ids.length) / tile.height),
         to = Math.floor(((y + 1) * ids.length) / tile.height);
       for (let x = 0; x < rows.length; x++) {
-        let peak = -Infinity;
-        for (let j = from; j < to; j++)
-          peak = Math.max(peak, rows[x][order[j]]);
-        packed[y * tile.width + x] = lut[clamp(Math.round(peak + 85), 0, 115)];
+        let peak = rows[x][order[from]];
+        for (let j = from + 1; j < to; j++) {
+          const v = rows[x][order[j]];
+          if (difference ? Math.abs(v) > Math.abs(peak) : v > peak) peak = v;
+        }
+        const index = difference
+          ? clamp(256 + Math.round((absolute ? Math.abs(peak) : peak) * scale), 0, 512)
+          : clamp(Math.round(peak + 85), 0, 115);
+        packed[y * tile.width + x] = lut[index];
       }
     }
     ctx.putImageData(pixels, 0, 0);
@@ -4537,13 +4605,19 @@ function connectWaves(runs, paired, duration, token) {
 
   // Keep the full time span underneath detail tiles when panning out of bounds.
   let backdrop = [];
+  let baseDifference;
   function heat(sample, k) {
-    const base = overview?.[k];
+    const difference = Boolean(sample.value);
+    const absolute = display.value === "absolute";
+    const base = difference ? baseDifference : overview?.[k];
     if (base && !backdrop[k]) backdrop[k] = heatTile(base, k);
     const tile = base === sample ? backdrop[k] : heatTile(sample, k);
     const stimulus = runs[k].info.stimulus;
     const field = stimulus?.field_v_m;
-    const caption = [
+    const caption = difference
+      ? (absolute ? "Absolute difference |B − A|" : "Voltage difference B − A") +
+        (sample.interpolated ? " · linearly interpolated to shared times" : "")
+      : [
       runs[k].label,
       runs[k].id.slice(0, 8),
       field && fieldLabel(field),
@@ -4554,7 +4628,7 @@ function connectWaves(runs, paired, duration, token) {
       caption,
       (surface) => {
         const { ctx, w, h } = surface,
-          x = stimulusBands(surface, k);
+          x = stimulusBands(surface, difference ? undefined : k);
         ctx.save();
         ctx.beginPath();
         ctx.rect(plotLeft, 14, plotWidth(w), h - 36);
@@ -4576,15 +4650,29 @@ function connectWaves(runs, paired, duration, token) {
           ctx.fillText(label, 5, 18 + ((i + 0.5) * (h - 36)) / ids.length, 36);
         }
       },
-      (t, i) => [
-        [cell(ids[i]).type, ids[i]].filter(Boolean).join(" · "),
+      (t, i) => {
+        const label = [cell(ids[i]).type, ids[i]].filter(Boolean).join(" · ");
+        if (difference) {
+          const s = base && (t < sample.times[0] || t > sample.times.at(-1)) ? base : sample;
+          const x = nearest(s.times, t);
+          const a = s.value(0,x,i), b = s.value(1,x,i);
+          const delta = absolute ? Math.abs(b-a) : b-a;
+          return [
+            label + " · " + fmt(s.times[x]) + " ms",
+            reading(colors[0], "Run A " + fmt(a) + " mV"),
+            reading(colors[1], "Run B " + fmt(b) + " mV"),
+            reading(delta < 0 ? negative : positive, (absolute ? "|B − A| " : "B − A ") + fmt(delta) + " mV"),
+          ];
+        }
+        return [label,
         ...samples.map((s, n) => {
           if (overview && (t < s.times[0] || t > s.times.at(-1))) s = overview[n];
           const j = nearest(s.times, t);
           const voltage = s.rows[j][indices[n].get(ids[i])];
           return reading(colors[n], `${runs[n].label} ${voltage} mV @ ${fmt(s.times[j])} ms`);
         }),
-      ],
+      ];
+      },
       plots.querySelectorAll("canvas")[k],
     );
   }
@@ -4689,12 +4777,21 @@ function connectWaves(runs, paired, duration, token) {
     for (const el of page.querySelectorAll("[data-wave]"))
       el.setAttribute("aria-pressed", el.dataset.wave === mode);
     if (!refine) plots.replaceChildren();
-    plots.classList.toggle("paired", two && heatmap);
+    const difference = two && heatmap && display.value !== "voltage";
+    const signed = display.value === "signed";
+    display.hidden = !two || !heatmap;
+    limit.hidden = !difference;
+    plots.classList.toggle("paired", two && heatmap && !difference);
     $("#wave-selection").hidden = !overlay;
     for (const id of ["#wave-filter", "#wave-sort", "#wave-count"]) $(id).hidden = overlay;
     if (overlay) chips();
     $("#wave-scale").innerHTML =
-      (heatmap
+      (difference
+        ? `<span class="row" title="Values beyond the scale use the endpoint colors">
+          ${signed ? "B lower · −" + limit.value : "0"} <i class="delta-scale" style="background:linear-gradient(90deg,${signed ? negative + ',' : ''}${neutral},${positive})"></i>
+          ${signed ? "+" : ""}${limit.value} mV${signed ? " · B higher" : ""}</span>` +
+          (signed ? '<span class="muted">Center = 0 mV</span>' : "")
+        : heatmap
         ? '<span class="voltage-range">−85 <i></i> +30 mV</span>'
         : two
           ? overlay
@@ -4702,7 +4799,7 @@ function connectWaves(runs, paired, duration, token) {
             : '<span style="color:#65e6c4">Run A</span><span style="color:#c3a4ff">Run B</span>'
           : "Run A") +
       '<span class="muted">Stimulus bars' +
-      (two && !heatmap ? " · A above B" : "") +
+      (two && (!heatmap || difference) ? " · A above B" : "") +
       '</span><span style="color:var(--amber)">Clamp</span><span style="color:var(--cyan)">Field</span>';
     readout.textContent = heatmap
       ? "Hover to inspect · Click a row to overlay its trace"
@@ -4762,7 +4859,10 @@ function connectWaves(runs, paired, duration, token) {
           samples.key = key;
           if (start === 0 && end === duration) overview = samples;
         }
-        if (heatmap) samples.forEach(heat);
+        if (difference) {
+          if (overview && !baseDifference) baseDifference = differenceSamples(overview, ids, indices);
+          heat(samples === overview ? baseDifference : differenceSamples(samples, ids, indices), 0);
+        } else if (heatmap) samples.forEach(heat);
         else {
           const series = samples.map(population);
           plots.replaceChildren();
@@ -4804,6 +4904,10 @@ function connectWaves(runs, paired, duration, token) {
     pins = next;
     refresh();
   });
+  display.onchange = limit.onchange = () => {
+    backdrop = [];
+    refresh();
+  };
   $("#wave-filter").onchange = $("#wave-sort").onchange = filter;
   $("#wave-reset").onclick = () => setRange(0, duration);
   $("#wave-expand").onclick = (e) => {

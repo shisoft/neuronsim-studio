@@ -2314,3 +2314,4 @@ body:has(.wave-expanded) { overflow:hidden; }
 #wave-picker tr:has(input:checked) { background:#5ce0be17; color:var(--accent); }
 #wave-picker tr:has(input:disabled) { opacity:.55; cursor:default; }
 #wave-total { margin-right:auto; color:var(--muted); }
+#wave-scale .delta-scale { width:110px; height:8px; border:1px solid var(--line); border-radius:5px; }
