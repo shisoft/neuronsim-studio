@@ -2083,6 +2083,7 @@ th[aria-sort] .cell-sort span {
 }
 .stimulus-switches {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
   gap: 8px;
   align-self: center;
 }

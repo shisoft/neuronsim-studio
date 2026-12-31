@@ -2040,6 +2040,7 @@ async function experiment(token) {
       ${timesteps.length ? `<label>Integration timestep (ms)<select id="f-dt_ms">${options(
         timesteps.map(dt => [dt, dt === 0.025 ? "0.025 (default)" : String(dt)]), spec.dt_ms,
       )}</select></label>` : ""}
+      ${parameter("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
       ${parameter("weight", "Synaptic conductance (µS)", spec.weight, 0, 1, 0.001)}
       ${cableSettings ? `<label>Compartment grid<select id="f-compartment-grid">${options(
         [["model_default", "Model default"], ["full_d_lambda", "Full d_lambda (100 Hz)"]],
@@ -2060,8 +2061,7 @@ async function experiment(token) {
     </div>`,
     )}
     ${panel("Stimulation", `<div class="panel-body field-grid">
-      ${parameter("duration", "Simulation (ms)", spec.duration, 1, 1000, 0.1)}
-      <div class="stimulus-switches">
+      <div class="wide-field stimulus-switches">
         <label><input type="checkbox" id="stim-current" ${inject ? "checked" : ""} ${l23 ? "disabled" : ""}> Current injection</label>
         <label><input type="checkbox" id="stim-field" ${field ? "checked" : ""} ${fieldSupported ? "" : "disabled"}> Extracellular field</label>
       </div>
